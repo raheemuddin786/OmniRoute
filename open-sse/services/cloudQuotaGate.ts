@@ -516,3 +516,96 @@ export function recordUpstreamOutcome(
     nowMs
   );
 }
+
+// ============================================================================
+// TASK B.1 & B.2: 429 Classification & Per-Connection FIFO Queue
+// ============================================================================
+export type RateLimitClass = "burst" | "window_exhausted";
+
+export function classify429(
+  retryAfterHeader?: string | null,
+  errorMsg?: string | null
+): RateLimitClass {
+  const parsedSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+  if (!Number.isNaN(parsedSec) && parsedSec > 60) return "window_exhausted";
+  if (errorMsg && /usage limit|message limit|window|resets/i.test(errorMsg))
+    return "window_exhausted";
+  return "burst";
+}
+
+interface ConnectionQueueState {
+  active: number;
+  lastDispatchAt: number;
+  waiters: Array<() => void>;
+}
+
+const connectionQueues = new Map<string, ConnectionQueueState>();
+
+export async function acquireConnectionSlot(
+  provider: string,
+  model: string,
+  connectionId: string | null | undefined,
+  options?: { maxConcurrent?: number; minIntervalMs?: number; maxWaitMs?: number }
+): Promise<{ acquired: boolean; release: () => void; retryAfterMs?: number }> {
+  const policy = getModelQuotaPolicy(provider, model);
+  const maxConcurrent =
+    options?.maxConcurrent ?? (policy as { maxConcurrent?: number }).maxConcurrent ?? 1;
+  const minIntervalMs = options?.minIntervalMs ?? policy.minIntervalMs ?? 0;
+  const maxWaitMs = options?.maxWaitMs ?? (policy as { maxWaitMs?: number }).maxWaitMs ?? 30_000;
+  const key = `${provider.toLowerCase()}::${(connectionId || "default").toLowerCase()}`;
+
+  let q = connectionQueues.get(key);
+  if (!q) {
+    q = { active: 0, lastDispatchAt: 0, waiters: [] };
+    connectionQueues.set(key, q);
+  }
+
+  const startWait = Date.now();
+  while (q.active >= maxConcurrent) {
+    const waited = Date.now() - startWait;
+    if (waited >= maxWaitMs) {
+      return { acquired: false, release: () => {}, retryAfterMs: Math.max(1000, minIntervalMs) };
+    }
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(
+        () => {
+          const idx = q!.waiters.indexOf(onWake);
+          if (idx >= 0) q!.waiters.splice(idx, 1);
+          resolve();
+        },
+        Math.min(250, maxWaitMs - waited)
+      );
+      const onWake = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      q!.waiters.push(onWake);
+    });
+  }
+
+  // Enforce min spacing with 0-25% jitter
+  const elapsed = Date.now() - q.lastDispatchAt;
+  const jitter = Math.floor(minIntervalMs * 0.25 * Math.random());
+  const neededWait = minIntervalMs + jitter - elapsed;
+  if (neededWait > 0) {
+    if (Date.now() - startWait + neededWait > maxWaitMs) {
+      return { acquired: false, release: () => {}, retryAfterMs: neededWait };
+    }
+    await new Promise((r) => setTimeout(r, neededWait));
+  }
+
+  q.active += 1;
+  q.lastDispatchAt = Date.now();
+
+  let released = false;
+  return {
+    acquired: true,
+    release: () => {
+      if (released) return;
+      released = true;
+      q!.active = Math.max(0, q!.active - 1);
+      const next = q!.waiters.shift();
+      if (next) next();
+    },
+  };
+}

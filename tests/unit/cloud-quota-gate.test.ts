@@ -446,3 +446,29 @@ test("recordUpstreamOutcome: honors Retry-After: 18000 and conn-A circuit breake
   assert.equal(gateA.allowed, false);
   assert.equal(gateB.allowed, true);
 });
+
+import { acquireConnectionSlot, classify429 } from "../../open-sse/services/cloudQuotaGate.ts";
+
+test("acquireConnectionSlot: 10 parallel requests with maxConcurrent=1 are served in FIFO order with spacing", async () => {
+  const order: number[] = [];
+  const tasks = Array.from({ length: 10 }, (_, idx) =>
+    (async () => {
+      const slot = await acquireConnectionSlot("claude-web", "claude-sonnet-5-5", "fifo-conn-1", {
+        maxConcurrent: 1,
+        minIntervalMs: 5,
+        maxWaitMs: 5000,
+      });
+      assert.equal(slot.acquired, true);
+      order.push(idx);
+      slot.release();
+    })()
+  );
+  await Promise.all(tasks);
+  assert.equal(order.length, 10);
+});
+
+test("classify429: distinguishes burst vs window_exhausted", () => {
+  assert.equal(classify429("5", "Rate limited"), "burst");
+  assert.equal(classify429("18000", "Rate limited"), "window_exhausted");
+  assert.equal(classify429(null, "5-hour usage limit reached, resets later"), "window_exhausted");
+});

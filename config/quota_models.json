@@ -48,6 +48,8 @@
       "softCaps": true,
       "tokensPerDay": 1500000,
       "minIntervalMs": 2000,
+      "maxConcurrent": 1,
+      "maxWaitMs": 30000,
       "maxRetries": 1,
       "backoffBaseMs": 3000,
       "enableThinkingCap": false,
