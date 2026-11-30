@@ -135,6 +135,7 @@ import {
   isProbeSignature,
   buildLocalProbeResponse,
   recordUpstreamOutcome,
+  acquireConnectionSlot,
 } from "../services/cloudQuotaGate.ts";
 // Header helpers extracted to a pure leaf; re-exported for external importers
 // (executors + tests) that import them from "./base.ts".
@@ -1684,7 +1685,47 @@ export class BaseExecutor {
           await gateOutboundRequest(`agentrouter:${url}`);
         }
 
-        let response = await fetchWithStartTimeout(url, fetchOptions);
+        const useQueue =
+          !isProbeContext() &&
+          (this.provider === "claude-web" ||
+            Boolean((gateDecision.policy as { maxConcurrent?: number }).maxConcurrent));
+        const slot = useQueue
+          ? await acquireConnectionSlot(
+              this.provider,
+              model,
+              activeCredentials?.connectionId ?? null
+            )
+          : { acquired: true, release: () => {} };
+        if (!slot.acquired) {
+          return {
+            response: new Response(
+              JSON.stringify({
+                error: {
+                  message: "Connection queue wait exceeded maxWaitMs",
+                  type: "rate_limit_error",
+                  code: "queue_timeout",
+                },
+              }),
+              {
+                status: 429,
+                headers: {
+                  "content-type": "application/json",
+                  "retry-after": String(Math.ceil((slot.retryAfterMs ?? 5000) / 1000)),
+                },
+              }
+            ),
+            url,
+            headers: finalHeaders,
+            transformedBody: body,
+          };
+        }
+
+        let response: Response;
+        try {
+          response = await fetchWithStartTimeout(url, fetchOptions);
+        } finally {
+          slot.release();
+        }
 
         if (openrouterFreeWindowAccountKey) {
           correctFromRateLimitHeaders(openrouterFreeWindowAccountKey, response.headers);
