@@ -472,3 +472,50 @@ test("classify429: distinguishes burst vs window_exhausted", () => {
   assert.equal(classify429("18000", "Rate limited"), "window_exhausted");
   assert.equal(classify429(null, "5-hour usage limit reached, resets later"), "window_exhausted");
 });
+
+import { parseResetTimeMs } from "../../open-sse/services/cloudQuotaGate.ts";
+
+test("cloudQuotaGate: 10 burst-like 429s in 3 minutes followed by 200 never locks connection for hours", () => {
+  resetCloudQuotaGateState();
+  const t0 = 1_700_000_000_000;
+  for (let i = 0; i < 10; i++) {
+    assert.equal(classify429(null, "Rate limited by Claude Web API"), "burst");
+    recordUpstreamOutcome(
+      "claude-web",
+      "claude-sonnet-5-5",
+      "burst-conn",
+      429,
+      null,
+      "Rate limited by Claude Web API",
+      false,
+      t0 + i * 18_000
+    );
+    const h = getPassiveModelHealth("claude-web", "claude-sonnet-5-5::burst-conn", t0 + i * 18_000);
+    assert.ok(h.cooldownUntil - (t0 + i * 18_000) <= 60_000, "Burst 429 must not lock for hours");
+  }
+  recordUpstreamOutcome(
+    "claude-web",
+    "claude-sonnet-5-5",
+    "burst-conn",
+    200,
+    null,
+    null,
+    false,
+    t0 + 185_000
+  );
+  assert.equal(
+    getPassiveModelHealth("claude-web", "claude-sonnet-5-5::burst-conn", t0 + 185_000).status,
+    "available"
+  );
+});
+
+test("parseResetTimeMs: parses Retry-After seconds, ISO timestamps, and epoch reset fields", () => {
+  const now = 1_700_000_000_000;
+  assert.equal(parseResetTimeMs("120", null, now), now + 120_000);
+  const iso = new Date(now + 300_000).toISOString();
+  assert.equal(parseResetTimeMs(null, `Limit resets at ${iso}`, now), now + 300_000);
+  assert.equal(
+    parseResetTimeMs(null, `{"resetsAt": ${Math.floor((now + 600_000) / 1000)}}`, now),
+    now + 600_000
+  );
+});

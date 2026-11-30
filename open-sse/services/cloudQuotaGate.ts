@@ -609,3 +609,30 @@ export async function acquireConnectionSlot(
     },
   };
 }
+
+export function parseResetTimeMs(
+  retryAfterHeader?: string | null,
+  bodyText?: string | null,
+  nowMs: number = Date.now()
+): number | null {
+  if (retryAfterHeader) {
+    const sec = Number(retryAfterHeader);
+    if (!Number.isNaN(sec) && sec > 0) return nowMs + sec * 1000;
+    const dateMs = Date.parse(retryAfterHeader);
+    if (!Number.isNaN(dateMs) && dateMs > nowMs) return dateMs;
+  }
+  if (bodyText) {
+    const isoMatch = bodyText.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/);
+    if (isoMatch) {
+      const ms = Date.parse(isoMatch[0]);
+      if (!Number.isNaN(ms) && ms > nowMs) return ms;
+    }
+    const epochMatch = bodyText.match(/"(?:reset|resetsAt|reset_at)"\s*:\s*(\d{10,13})/);
+    if (epochMatch) {
+      const raw = Number(epochMatch[1]);
+      const ms = raw < 1e12 ? raw * 1000 : raw;
+      if (ms > nowMs) return ms;
+    }
+  }
+  return null;
+}
