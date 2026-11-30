@@ -29,6 +29,17 @@ export interface QuotaModelsConfig {
 }
 
 const FALLBACK_DEFAULTS: QuotaModelsConfig["defaults"] = {
+  special_claude_web: {
+    quota_class: "special_claude_web",
+    requestsPerMin: 8,
+    requestsPerDay: 110,
+    tokensPerDay: 1_500_000,
+    minIntervalMs: 2000,
+    maxRetries: 1,
+    backoffBaseMs: 3000,
+    allowPings: false,
+    allowPolling: false,
+  },
   special_cloud_web: {
     quota_class: "special_cloud_web",
     requestsPerMin: 12,
@@ -39,6 +50,17 @@ const FALLBACK_DEFAULTS: QuotaModelsConfig["defaults"] = {
     backoffBaseMs: 2000,
     allowPings: false,
     allowPolling: false,
+  },
+  api_key: {
+    quota_class: "api_key",
+    requestsPerMin: 60,
+    requestsPerDay: 5000,
+    tokensPerDay: 20_000_000,
+    minIntervalMs: 100,
+    maxRetries: 3,
+    backoffBaseMs: 1000,
+    allowPings: true,
+    allowPolling: true,
   },
   standard: {
     quota_class: "standard",
