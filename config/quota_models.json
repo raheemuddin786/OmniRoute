@@ -1,0 +1,150 @@
+{
+  "$schema": "https://omniroute.local/schemas/quota_models.json",
+  "version": 1,
+  "defaults": {
+    "special_cloud_web": {
+      "quota_class": "special_cloud_web",
+      "requestsPerMin": 12,
+      "requestsPerDay": 400,
+      "tokensPerDay": 2000000,
+      "minIntervalMs": 1500,
+      "maxRetries": 2,
+      "backoffBaseMs": 2000,
+      "allowPings": false,
+      "allowPolling": false
+    },
+    "standard": {
+      "quota_class": "standard",
+      "requestsPerMin": 60,
+      "requestsPerDay": 5000,
+      "tokensPerDay": 20000000,
+      "minIntervalMs": 100,
+      "maxRetries": 3,
+      "backoffBaseMs": 1000,
+      "allowPings": true,
+      "allowPolling": true
+    },
+    "local": {
+      "quota_class": "local",
+      "requestsPerMin": 600,
+      "requestsPerDay": 100000,
+      "tokensPerDay": 500000000,
+      "minIntervalMs": 0,
+      "maxRetries": 1,
+      "backoffBaseMs": 250,
+      "allowPings": true,
+      "allowPolling": true
+    }
+  },
+  "models": [
+    {
+      "id": "claude-web/*",
+      "provider": "claude-web",
+      "quota_class": "special_claude_web",
+      "requestsPerMin": 8,
+      "requestsPerDay": 110,
+      "windowMinutes": 300,
+      "weeklyCap": 750,
+      "softCaps": true,
+      "tokensPerDay": 1500000,
+      "minIntervalMs": 2000,
+      "maxRetries": 1,
+      "backoffBaseMs": 3000,
+      "enableThinkingCap": false,
+      "enableFallback": false,
+      "allowPings": false,
+      "allowPolling": false
+    },
+    {
+      "id": "chatgpt-web/*",
+      "provider": "chatgpt-web",
+      "quota_class": "special_cloud_web",
+      "requestsPerMin": 10,
+      "requestsPerDay": 300,
+      "tokensPerDay": 2000000,
+      "minIntervalMs": 1500,
+      "maxRetries": 1,
+      "backoffBaseMs": 3000,
+      "allowPings": false,
+      "allowPolling": false
+    },
+    {
+      "id": "gemini-web/*",
+      "provider": "gemini-web",
+      "quota_class": "special_cloud_web",
+      "requestsPerMin": 12,
+      "requestsPerDay": 400,
+      "tokensPerDay": 2000000,
+      "minIntervalMs": 1200,
+      "maxRetries": 2,
+      "backoffBaseMs": 2000,
+      "allowPings": false,
+      "allowPolling": false
+    },
+    {
+      "id": "openrouter/*:free",
+      "provider": "openrouter",
+      "quota_class": "special_cloud_web",
+      "requestsPerMin": 15,
+      "requestsPerDay": 500,
+      "tokensPerDay": 3000000,
+      "minIntervalMs": 1000,
+      "maxRetries": 1,
+      "backoffBaseMs": 2500,
+      "allowPings": false,
+      "allowPolling": false
+    },
+    {
+      "id": "kilocode/*",
+      "provider": "kilocode",
+      "quota_class": "special_cloud_web",
+      "requestsPerMin": 15,
+      "requestsPerDay": 600,
+      "tokensPerDay": 4000000,
+      "minIntervalMs": 800,
+      "maxRetries": 2,
+      "backoffBaseMs": 2000,
+      "allowPings": false,
+      "allowPolling": false
+    },
+    {
+      "id": "nvidia/*",
+      "provider": "nvidia",
+      "quota_class": "standard",
+      "requestsPerMin": 40,
+      "requestsPerDay": 3000,
+      "tokensPerDay": 50000000,
+      "minIntervalMs": 200,
+      "maxRetries": 2,
+      "backoffBaseMs": 1500,
+      "allowPings": false,
+      "allowPolling": false
+    },
+    {
+      "id": "antigravity/*",
+      "provider": "antigravity",
+      "quota_class": "standard",
+      "requestsPerMin": 50,
+      "requestsPerDay": 4000,
+      "tokensPerDay": 80000000,
+      "minIntervalMs": 150,
+      "maxRetries": 2,
+      "backoffBaseMs": 1000,
+      "allowPings": false,
+      "allowPolling": false
+    },
+    {
+      "id": "lc-aieng/*",
+      "provider": "lc-aieng",
+      "quota_class": "local",
+      "requestsPerMin": 600,
+      "requestsPerDay": 100000,
+      "tokensPerDay": 500000000,
+      "minIntervalMs": 0,
+      "maxRetries": 1,
+      "backoffBaseMs": 250,
+      "allowPings": true,
+      "allowPolling": true
+    }
+  ]
+}

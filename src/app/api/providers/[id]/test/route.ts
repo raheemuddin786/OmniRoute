@@ -1,4 +1,8 @@
 import { NextResponse } from "next/server";
+import {
+  checkCloudQuotaGate,
+  buildLocalProbeResponse,
+} from "@omniroute/open-sse/services/cloudQuotaGate.ts";
 import { z } from "zod";
 import { isValidationFailure, validateBody } from "@/shared/validation/helpers";
 import { getCachedProviderConnectionById } from "@/lib/db/readCache";
@@ -509,7 +513,18 @@ export async function testOAuthConnection(
     // upstream returns 400 (auth ok) instead of 405/415.
     if (config.body && !builtProbe) fetchInit.body = config.body;
     if (builtProbe?.body) fetchInit.body = builtProbe.body;
-    const res = await fetch(url, fetchInit);
+    const isClaudeWeb = connection?.provider === "claude-web";
+    let res: Response;
+    if (isClaudeWeb) {
+      const gate = checkCloudQuotaGate("claude-web", "connection-test", {
+        isAutomatedProbe: false,
+      });
+      res = gate.allowed
+        ? await fetch(url, fetchInit)
+        : buildLocalProbeResponse("claude-web", "connection-test", false);
+    } else {
+      res = await fetch(url, fetchInit);
+    }
 
     // Some providers (Antigravity family) reject a stale access token with 400
     // instead of 401/403. If the token has not been refreshed yet and the
@@ -558,7 +573,16 @@ export async function testOAuthConnection(
         else if (builtProbe?.body) retryInit.body = builtProbe.body;
         let retryRes: Response;
         try {
-          retryRes = await fetch(retryUrl, retryInit);
+          if (isClaudeWeb) {
+            const retryGate = checkCloudQuotaGate("claude-web", "connection-test", {
+              isAutomatedProbe: false,
+            });
+            retryRes = retryGate.allowed
+              ? await fetch(retryUrl, retryInit)
+              : buildLocalProbeResponse("claude-web", "connection-test", false);
+          } else {
+            retryRes = await fetch(retryUrl, retryInit);
+          }
         } catch {
           // Network failure on the retry: the refresh itself succeeded and
           // is persisted — report it as a (recoverable) upstream error with
@@ -735,7 +759,16 @@ export async function testOAuthConnection(
         };
         if (builtProbe?.body) retryInit.body = builtProbe.body;
         else if (config.body) retryInit.body = config.body;
-        const retryRes = await fetch(url, retryInit);
+        const retryRes = await (isClaudeWeb
+          ? (() => {
+              const g = checkCloudQuotaGate("claude-web", "connection-test", {
+                isAutomatedProbe: false,
+              });
+              return g.allowed
+                ? fetch(url, retryInit)
+                : Promise.resolve(buildLocalProbeResponse("claude-web", "connection-test", false));
+            })()
+          : fetch(url, retryInit));
 
         const retryInconclusiveBody =
           Array.isArray(config.inconclusiveStatuses) &&
