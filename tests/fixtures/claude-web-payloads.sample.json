@@ -1,0 +1,24 @@
+[
+  {
+    "file": "sample-1.json",
+    "model": "claude-sonnet-5-5",
+    "body": {
+      "model": "claude-sonnet-5-5",
+      "_debug": { "traceId": "t-1", "internal": true },
+      "trace": "verbose-trace-metadata-0001",
+      "system": "You are a helpful coding assistant.",
+      "tools": [
+        {
+          "name": "read_file",
+          "input_schema": { "type": "object", "properties": { "path": { "type": "string" } } }
+        }
+      ],
+      "thinking": { "type": "enabled", "budget_tokens": 4096 },
+      "messages": [
+        { "role": "system", "content": "Follow all project rules." },
+        { "role": "system", "content": "Follow all project rules." },
+        { "role": "user", "content": "Explain the rate limit gate." }
+      ]
+    }
+  }
+]
