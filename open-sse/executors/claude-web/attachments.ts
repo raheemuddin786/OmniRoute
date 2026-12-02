@@ -160,3 +160,28 @@ export function extractClaudeWebImages(messages: unknown[]): ClaudeWebImagePart[
   });
   return out;
 }
+
+export async function uploadClaudeWebImages(
+  organizationId: string,
+  images: ClaudeWebImagePart[],
+  uploadFn: (url: string, formData: FormData) => Promise<Response>
+): Promise<string[]> {
+  if (images.length === 0) return [];
+  const uploadUrl = `https://claude.ai/api/${encodeURIComponent(organizationId)}/upload`;
+  const uuids: string[] = [];
+  for (const img of images) {
+    const form = new FormData();
+    const blob = new Blob([new Uint8Array(img.data)], { type: img.mime_type });
+    form.append("file", blob, img.file_name);
+    const res = await uploadFn(uploadUrl, form);
+    if (!res.ok) {
+      throw new Error(`Claude Web image upload failed (${res.status}) for ${img.file_name}`);
+    }
+    const json = (await res.json()) as { file_uuid?: string };
+    if (!json?.file_uuid) {
+      throw new Error(`Claude Web image upload returned no file_uuid for ${img.file_name}`);
+    }
+    uuids.push(json.file_uuid);
+  }
+  return uuids;
+}
