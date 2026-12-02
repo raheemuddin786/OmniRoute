@@ -86,3 +86,77 @@ export function extractClaudeWebAttachments(messages: unknown[]): ClaudeWebAttac
   });
   return out;
 }
+
+export interface ClaudeWebImagePart {
+  file_name: string;
+  mime_type: string;
+  data: Buffer;
+  base64: string;
+  byte_size: number;
+}
+
+const IMAGE_MIME_EXT: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+
+function decodeImageDataUrl(url: string): { mime: string; base64: string; data: Buffer } | null {
+  const match = DATA_URL_RE.exec(url);
+  if (!match) return null;
+  const mime = match[1].toLowerCase();
+  if (!mime.startsWith("image/")) return null;
+  if (!/;base64/i.test(match[2])) return null;
+  try {
+    const data = Buffer.from(match[3], "base64");
+    if (data.length === 0) return null;
+    return { mime, base64: match[3], data };
+  } catch {
+    return null;
+  }
+}
+
+/** Extract binary image parts from the latest user message (OpenAI, Anthropic, or Responses shape). */
+export function extractClaudeWebImages(messages: unknown[]): ClaudeWebImagePart[] {
+  let content: unknown;
+  for (const candidate of messages) {
+    if (isRecord(candidate) && candidate.role === "user") content = candidate.content;
+  }
+  if (!Array.isArray(content)) return [];
+  const out: ClaudeWebImagePart[] = [];
+  content.forEach((part, i) => {
+    if (!isRecord(part)) return;
+    let url: string | null = null;
+    let name = "";
+
+    if (part.type === "image_url" && isRecord(part.image_url) && typeof part.image_url.url === "string") {
+      url = part.image_url.url;
+    } else if (part.type === "input_image" && typeof part.image_url === "string") {
+      url = part.image_url;
+    } else if (part.type === "image" && isRecord(part.source) && part.source.type === "base64") {
+      const mediaType = typeof part.source.media_type === "string" ? part.source.media_type.toLowerCase() : "";
+      const b64 = typeof part.source.data === "string" ? part.source.data : "";
+      if (mediaType.startsWith("image/") && b64) {
+        url = `data:${mediaType};base64,${b64}`;
+      }
+    } else if (part.type === "file" && isRecord(part.file) && typeof part.file.file_data === "string") {
+      url = part.file.file_data;
+      if (typeof part.file.filename === "string") name = part.file.filename;
+    }
+
+    if (!url) return;
+    const decoded = decodeImageDataUrl(url);
+    if (!decoded) return;
+    const ext = IMAGE_MIME_EXT[decoded.mime] || "bin";
+    out.push({
+      file_name: name || `image-${i + 1}.${ext}`,
+      mime_type: decoded.mime,
+      data: decoded.data,
+      base64: decoded.base64,
+      byte_size: decoded.data.length,
+    });
+  });
+  return out;
+}

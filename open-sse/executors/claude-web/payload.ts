@@ -1,6 +1,6 @@
 // Pure Claude-web payload construction (types + transforms + default tools/style).
 // Extracted verbatim from claude-web.ts. No host state, no fetch/auth.
-import { extractClaudeWebAttachments } from "./attachments.ts";
+import { extractClaudeWebAttachments, extractClaudeWebImages } from "./attachments.ts";
 import { randomUUID } from "crypto";
 import { claude_webProvider } from "../../config/providers/registry/claude/web/index.ts";
 
@@ -375,7 +375,7 @@ function buildClaudeWebPayload(
     ...(turn.parentMessageUuid ? { parent_message_uuid: turn.parentMessageUuid } : {}),
     attachments: extractClaudeWebAttachments(Array.isArray(body.messages) ? body.messages : []),
     effort: thinking.effort,
-    files: [],
+    files: extractClaudeWebImages(Array.isArray(body.messages) ? body.messages : []),
     sync_sources: [],
     rendering_mode: "messages",
     thinking_mode: thinking.thinkingMode,
