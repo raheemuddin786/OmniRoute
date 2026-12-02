@@ -411,7 +411,7 @@ function processMessages(
 
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
-    if (msg.role === "system") continue;
+    if (msg.role === "system" || msg.role === "assistant") continue;
     const slots = collectTextSlots(msg);
     for (let s = 0; s < slots.length; s++) {
       // Composite key: i * 100000 + s + 1 (stride leaves room for 100k slots).

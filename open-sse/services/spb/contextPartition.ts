@@ -625,8 +625,12 @@ export function decomposeRequestIntoLedger(
     });
   }
 
-  // 3. Infer required-implied items (unspoken requirements)
-  // E.g. If user modifies UI form or adds API route, they need tests and validation.
+  // 3. Infer required-implied items (unspoken requirements) only for multi-item tasks
+  // so plain questions or single-item prompts do not get spurious DATA/API/TEST items.
+  const MIN_EXPLICIT_ITEMS_FOR_INFERENCE = 2;
+  if (items.length < MIN_EXPLICIT_ITEMS_FOR_INFERENCE) {
+    return items.slice(0, maxItems);
+  }
   const hasTestItem = items.some((it) => it.layer === "test");
   const hasUiItem = items.find((it) => it.layer === "ui");
   const hasApiItem = items.find((it) => it.layer === "api");
