@@ -118,36 +118,3 @@ export function isVisionModelId(modelId: string | null | undefined): boolean {
 
   return VISION_MODEL_ID_FRAGMENTS.some((fragment) => normalized.includes(fragment));
 }
-
-import { EMBEDDING_PROVIDERS } from "@omniroute/open-sse/config/embeddingRegistry";
-import { RERANK_PROVIDERS } from "@omniroute/open-sse/config/rerankRegistry";
-
-const NON_CHAT_MODALITY_MODEL_IDS: Set<string> = (() => {
-  const ids = new Set<string>();
-  for (const prov of Object.values(EMBEDDING_PROVIDERS)) {
-    for (const m of prov.models ?? []) {
-      if (m.id) ids.add(m.id.toLowerCase());
-    }
-  }
-  for (const prov of Object.values(RERANK_PROVIDERS) as Array<{
-    models?: Array<{ id?: string }>;
-  }>) {
-    for (const m of prov.models ?? []) {
-      if (m.id) ids.add(m.id.toLowerCase());
-    }
-  }
-  return ids;
-})();
-
-/** Embedding and reranker models registered in embeddingRegistry/rerankRegistry must not enter the vision bridge. */
-export function isNonChatModalityModel(providerOrModel: string | null | undefined): boolean {
-  if (!providerOrModel) return false;
-  const raw = String(providerOrModel).trim().toLowerCase();
-  if (NON_CHAT_MODALITY_MODEL_IDS.has(raw)) return true;
-  const slashIdx = raw.indexOf("/");
-  if (slashIdx !== -1) {
-    const withoutProvider = raw.slice(slashIdx + 1);
-    if (NON_CHAT_MODALITY_MODEL_IDS.has(withoutProvider)) return true;
-  }
-  return false;
-}

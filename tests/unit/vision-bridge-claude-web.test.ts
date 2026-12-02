@@ -12,7 +12,7 @@ test("visionModels: claude-web/claude-sonnet-5-5 is vision-capable and not black
   assert.equal(isVisionModelId("cloudflare-playground/llama"), false);
 });
 
-import { isNonChatModalityModel } from "../../src/shared/constants/visionModels.ts";
+import { isNonChatModalityModel } from "../../src/lib/guardrails/visionBridge.ts";
 
 test("visionModels: identifies registered embedding and reranker models as non-chat modalities, not arbitrary chat names", () => {
   assert.equal(isNonChatModalityModel("lc-aieng/BAAI/bge-reranker-v2-m3"), true);
