@@ -8,3 +8,11 @@ test("visionModels: claude-web/claude-sonnet-5-5 is vision-capable and not black
   assert.equal(isTextOnlyChatTransport("cloudflare-playground/llama"), true);
   assert.equal(isVisionModelId("cloudflare-playground/llama"), false);
 });
+
+import { isNonChatModalityModel } from "../../src/shared/constants/visionModels.ts";
+
+test("visionModels: identifies lc-aieng embedding and reranker models as non-chat modalities", () => {
+  assert.equal(isNonChatModalityModel("lc-aieng/BAAI/bge-small-en-v1.5"), true);
+  assert.equal(isNonChatModalityModel("lc-aieng/BAAI/bge-reranker-base"), true);
+  assert.equal(isNonChatModalityModel("claude-web/claude-sonnet-5-5"), false);
+});

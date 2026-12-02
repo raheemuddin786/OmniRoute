@@ -118,3 +118,15 @@ export function isVisionModelId(modelId: string | null | undefined): boolean {
 
   return VISION_MODEL_ID_FRAGMENTS.some((fragment) => normalized.includes(fragment));
 }
+
+/** Embedding and reranker models must never be routed through the vision bridge. */
+export function isNonChatModalityModel(providerOrModel: string | null | undefined): boolean {
+  if (!providerOrModel) return false;
+  const lower = String(providerOrModel).toLowerCase();
+  return (
+    lower.includes("bge-small") ||
+    lower.includes("bge-reranker") ||
+    lower.includes("embed") ||
+    lower.includes("rerank")
+  );
+}
