@@ -29,10 +29,10 @@ test("expandCcr: allows normal text and image_url parts without false positives"
   );
 });
 
-test("expandCcr: detects unresolved [dedup:ref sha=<8hex>] and ignores non-matching user text", () => {
-  assert.equal(hasUnresolvedCcrMarkers("See [dedup:ref sha=a1b2c3d4]"), true);
+test("expandCcr: detects unresolved [dedup:ref sha=<24hex>] and ignores non-matching user text", () => {
+  assert.equal(hasUnresolvedCcrMarkers("See [dedup:ref sha=a1b2c3d4e5f60718293a4b5c]"), true);
   assert.throws(
-    () => assertNoUnresolvedCcrMarkers([{ role: "user", content: "[dedup:ref sha=deadbeef]" }]),
+    () => assertNoUnresolvedCcrMarkers([{ role: "user", content: "[dedup:ref sha=deadbeef0123456789abcdef]" }]),
     /Unresolved CCR compression marker/
   );
   // User text that merely resembles a marker (wrong length / non-hex) must not trigger

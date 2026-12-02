@@ -146,7 +146,7 @@ export function expandIncomingCcrMarkers<T extends IngressMessage[]>(
   }) as T;
 }
 
-const DEDUP_MARKER_REGEX = /\[dedup:ref sha=[a-f0-9]{8,24}\]/;
+const DEDUP_MARKER_REGEX = /\[dedup:ref sha=[a-f0-9]{24}\]/;
 
 export function hasUnresolvedCcrMarkers(text: string): boolean {
   if (!text || typeof text !== "string") return false;
