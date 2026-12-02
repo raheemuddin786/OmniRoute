@@ -542,17 +542,22 @@ export class ClaudeWebExecutor extends BaseExecutor {
       turn.payload.files.length > 0 &&
       typeof turn.payload.files[0] === "object"
     ) {
+      const uploadHeaders: Record<string, string> = {
+        ...headers,
+        cookie: cookieHeader,
+        origin: CLAUDE_WEB_BASE_URL,
+        referer: turn.pageUrl,
+      };
+      delete uploadHeaders["content-type"];
+      delete uploadHeaders["Content-Type"];
+
       turn.payload.files = await uploadClaudeWebImages(
         organizationId,
         turn.payload.files as ClaudeWebImagePart[],
         (uploadUrl, formData) =>
           tlsFetchClaude(uploadUrl, {
             method: "POST",
-            headers: {
-              cookie: cookieHeader,
-              origin: CLAUDE_WEB_BASE_URL,
-              referer: turn.pageUrl,
-            },
+            headers: uploadHeaders,
             body: formData as unknown as BodyInit,
             signal,
           })
