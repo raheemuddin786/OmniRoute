@@ -145,3 +145,29 @@ export function expandIncomingCcrMarkers<T extends IngressMessage[]>(
     return msg;
   }) as T;
 }
+
+export function hasUnresolvedCcrMarkers(text: string): boolean {
+  if (!text || typeof text !== "string" || !text.includes("CCR retrieve")) return false;
+  CCR_MARKER_REGEX.lastIndex = 0;
+  return CCR_MARKER_REGEX.test(text);
+}
+
+export function assertNoUnresolvedCcrMarkers(messages: unknown[]): void {
+  if (!Array.isArray(messages)) return;
+  for (const msg of messages) {
+    if (!msg || typeof msg !== "object") continue;
+    const content = (msg as Record<string, unknown>).content;
+    if (typeof content === "string" && hasUnresolvedCcrMarkers(content)) {
+      throw new Error("Unresolved CCR compression marker detected in outgoing message; cannot dispatch upstream.");
+    }
+    if (Array.isArray(content)) {
+      for (const part of content) {
+        if (part && typeof part === "object" && typeof (part as Record<string, unknown>).text === "string") {
+          if (hasUnresolvedCcrMarkers((part as Record<string, unknown>).text as string)) {
+            throw new Error("Unresolved CCR compression marker detected in outgoing message part; cannot dispatch upstream.");
+          }
+        }
+      }
+    }
+  }
+}
