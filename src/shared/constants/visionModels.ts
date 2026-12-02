@@ -75,6 +75,9 @@ export const VISION_MODEL_ID_FRAGMENTS = [
   "claude-opus-4",
   "claude-sonnet-4",
   "claude-haiku-4",
+  "claude-opus-5",
+  "claude-sonnet-5",
+  "claude-haiku-5",
   "claude-fable",
   "mistral-medium-3",
   "minimax-m3",
@@ -93,13 +96,7 @@ export function isTextOnlyChatTransport(providerOrModel: string | null | undefin
   const provider = providerOrModel?.trim().toLowerCase().split("/")[0];
   // The Playground executor serializes text messages only, even when the
   // underlying model supports images through another provider's native API.
-  // The claude-web executor drops binary image blocks because claude.ai upload is not implemented.
-  return (
-    provider === "cloudflare-playground" ||
-    provider === "cfp" ||
-    provider === "claude-web" ||
-    provider === "cw"
-  );
+  return provider === "cloudflare-playground" || provider === "cfp";
 }
 
 /**
