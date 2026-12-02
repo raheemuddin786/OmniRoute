@@ -52,3 +52,11 @@ test("expandCcr: base64 PNG survives byte-for-byte in OpenAI and Anthropic shape
     ])
   );
 });
+
+test("expandCcr: detects unresolved 24-hex [dedup:ref sha=51bc33e4bfef6cbe1fcb130f] marker", () => {
+  assert.equal(hasUnresolvedCcrMarkers("Text\n[dedup:ref sha=51bc33e4bfef6cbe1fcb130f]"), true);
+  assert.throws(
+    () => assertNoUnresolvedCcrMarkers([{ role: "user", content: "[dedup:ref sha=51bc33e4bfef6cbe1fcb130f]" }]),
+    /Unresolved CCR compression marker/
+  );
+});
