@@ -56,3 +56,25 @@ test("transformToClaude: populates files for image messages and leaves text-only
   assert.equal(textOnly.files.length, 0);
   assert.equal(extractClaudeWebAttachments([{ role: "user", content: "Hello" }]).length, 0);
 });
+
+import { uploadClaudeWebImages } from "../../open-sse/executors/claude-web/attachments.ts";
+
+test("uploadClaudeWebImages: uploads multi-image & near-limit (5MB) payloads and handles upload failure", async () => {
+  const bigBuf = Buffer.alloc(5 * 1024 * 1024, 1);
+  const imgs = [
+    { file_name: "a.png", mime_type: "image/png", data: Buffer.from(TINY_PNG_B64, "base64"), base64: TINY_PNG_B64, byte_size: 68 },
+    { file_name: "big.jpg", mime_type: "image/jpeg", data: bigBuf, base64: "", byte_size: bigBuf.length },
+  ];
+
+  let count = 0;
+  const uuids = await uploadClaudeWebImages("org-1", imgs, async () => {
+    count += 1;
+    return new Response(JSON.stringify({ file_uuid: `uuid-${count}` }), { status: 200 });
+  });
+  assert.deepEqual(uuids, ["uuid-1", "uuid-2"]);
+
+  await assert.rejects(
+    () => uploadClaudeWebImages("org-1", [imgs[0]], async () => new Response("err", { status: 500 })),
+    /upload failed \(500\)/
+  );
+});
