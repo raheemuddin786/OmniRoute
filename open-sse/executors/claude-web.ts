@@ -30,6 +30,7 @@ import {
   type ClaudeWebTransportResult,
 } from "./claude-web/browserTransport.ts";
 import type { ClaudeWebRequestPayload } from "./claude-web/payload.ts";
+import { uploadClaudeWebImages, type ClaudeWebImagePart } from "./claude-web/attachments.ts";
 import {
   commitClaudeWebTurn,
   invalidateClaudeWebTurn,
@@ -536,6 +537,27 @@ export class ClaudeWebExecutor extends BaseExecutor {
 
     const url = makeCompletionUrl(turn, organizationId);
     const headers = getBrowserHeaders(deviceId, turn.pageUrl, turn.payload.locale);
+    if (
+      Array.isArray(turn.payload.files) &&
+      turn.payload.files.length > 0 &&
+      typeof turn.payload.files[0] === "object"
+    ) {
+      turn.payload.files = await uploadClaudeWebImages(
+        organizationId,
+        turn.payload.files as ClaudeWebImagePart[],
+        (uploadUrl, formData) =>
+          tlsFetchClaude(uploadUrl, {
+            method: "POST",
+            headers: {
+              cookie: cookieHeader,
+              origin: CLAUDE_WEB_BASE_URL,
+              referer: turn.pageUrl,
+            },
+            body: formData as unknown as BodyInit,
+            signal,
+          })
+      );
+    }
     const transportRequest: ClaudeWebTransportRequest = {
       scopeKey: turn.accountScope,
       organizationId,
