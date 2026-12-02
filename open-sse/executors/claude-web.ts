@@ -535,6 +535,33 @@ export class ClaudeWebExecutor extends BaseExecutor {
       );
     }
 
+    function mergeSetCookieHeader(existingCookie: string, response: Response): string {
+      const getSetCookie = (response.headers as unknown as { getSetCookie?: () => string[] })
+        .getSetCookie;
+      const rawCookies =
+        typeof getSetCookie === "function"
+          ? getSetCookie.call(response.headers)
+          : response.headers.get("set-cookie")
+            ? [response.headers.get("set-cookie") as string]
+            : [];
+      if (rawCookies.length === 0) return existingCookie;
+
+      const jar = new Map<string, string>();
+      for (const pair of existingCookie.split(";")) {
+        const trimmed = pair.trim();
+        const eq = trimmed.indexOf("=");
+        if (eq > 0) jar.set(trimmed.slice(0, eq).trim(), trimmed.slice(eq + 1).trim());
+      }
+      for (const raw of rawCookies) {
+        const firstPart = raw.split(";")[0]?.trim() ?? "";
+        const eq = firstPart.indexOf("=");
+        if (eq > 0) jar.set(firstPart.slice(0, eq).trim(), firstPart.slice(eq + 1).trim());
+      }
+      return Array.from(jar.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join("; ");
+    }
+
     const url = makeCompletionUrl(turn, organizationId);
     const headers = getBrowserHeaders(deviceId, turn.pageUrl, turn.payload.locale);
     if (
@@ -554,13 +581,17 @@ export class ClaudeWebExecutor extends BaseExecutor {
       turn.payload.files = await uploadClaudeWebImages(
         organizationId,
         turn.payload.files as ClaudeWebImagePart[],
-        (uploadUrl, formData) =>
-          tlsFetchClaude(uploadUrl, {
+        async (uploadUrl, formData) => {
+          uploadHeaders.cookie = cookieHeader;
+          const res = await tlsFetchClaude(uploadUrl, {
             method: "POST",
             headers: uploadHeaders,
             body: formData as unknown as BodyInit,
             signal,
-          })
+          });
+          cookieHeader = mergeSetCookieHeader(cookieHeader, res);
+          return res;
+        }
       );
     }
     const transportRequest: ClaudeWebTransportRequest = {
