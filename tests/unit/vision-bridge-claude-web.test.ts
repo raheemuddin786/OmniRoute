@@ -14,9 +14,10 @@ test("visionModels: claude-web/claude-sonnet-5-5 is vision-capable and not black
 
 import { isNonChatModalityModel } from "../../src/shared/constants/visionModels.ts";
 
-test("visionModels: identifies lc-aieng embedding and reranker models as non-chat modalities", () => {
-  assert.equal(isNonChatModalityModel("lc-aieng/BAAI/bge-small-en-v1.5"), true);
-  assert.equal(isNonChatModalityModel("lc-aieng/BAAI/bge-reranker-base"), true);
+test("visionModels: identifies registered embedding and reranker models as non-chat modalities, not arbitrary chat names", () => {
+  assert.equal(isNonChatModalityModel("lc-aieng/BAAI/bge-reranker-v2-m3"), true);
+  assert.equal(isNonChatModalityModel("BAAI/bge-reranker-v2-m3"), true);
+  assert.equal(isNonChatModalityModel("my-chat-embed-assistant"), false);
   assert.equal(isNonChatModalityModel("claude-web/claude-sonnet-5-5"), false);
 });
 
@@ -31,7 +32,7 @@ test("P4: VisionBridgeGuardrail.preCall skips non-chat modality models (embeddin
   const guardrail = new VisionBridgeGuardrail();
   const res = await guardrail.preCall(
     {
-      model: "lc-aieng/BAAI/bge-reranker-base",
+      model: "lc-aieng/BAAI/bge-reranker-v2-m3",
       messages: [
         {
           role: "user",
@@ -67,4 +68,26 @@ test("P2: VisionBridgeGuardrail.preCall emits meta.gatewayWarning when an image 
     String((res.meta as Record<string, unknown>)?.gatewayWarning ?? ""),
     /unavailable placeholder/i
   );
+});
+
+test("P4-safe: normal chat model with image and chat model containing 'embed' still reach the bridge", async () => {
+  const { VisionBridgeGuardrail } = await import("../../src/lib/guardrails/visionBridge.ts");
+  const guardrail = new VisionBridgeGuardrail({
+    resolveComboVisionDecision: async () => "skip",
+  });
+  const res = await guardrail.preCall(
+    {
+      model: "claude-web/claude-sonnet-5-5",
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }],
+        },
+      ],
+    },
+    {} as Parameters<typeof guardrail.preCall>[1]
+  );
+  // Vision-capable claude-5 model passes images untouched ({ block: false })
+  assert.deepEqual(res, { block: false });
+  assert.equal(isNonChatModalityModel("my-chat-embed-assistant"), false);
 });

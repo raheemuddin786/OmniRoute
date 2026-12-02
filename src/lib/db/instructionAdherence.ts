@@ -17,6 +17,10 @@ export interface InstructionAdherenceEvent {
   timestamp?: string;
 }
 
+const MAX_CONSTRAINT_TEXT_LEN = 1000;
+const MAX_JUSTIFICATION_LEN = 1000;
+const MAX_EVIDENCE_EXCERPTS_LEN = 2000;
+
 export function recordConstraintEvent(event: InstructionAdherenceEvent): void {
   const db = getDbInstance();
   db.prepare(
@@ -28,13 +32,13 @@ export function recordConstraintEvent(event: InstructionAdherenceEvent): void {
   ).run(
     event.requestId,
     event.conversationId,
-    event.constraintText.slice(0, 1000),
+    event.constraintText.slice(0, MAX_CONSTRAINT_TEXT_LEN),
     event.turnIndex,
     event.reachedUpstream ? 1 : 0,
     event.stageLost ?? null,
     event.verdict,
-    event.justification.slice(0, 1000),
-    event.evidenceExcerpts.slice(0, 2000),
+    event.justification.slice(0, MAX_JUSTIFICATION_LEN),
+    event.evidenceExcerpts.slice(0, MAX_EVIDENCE_EXCERPTS_LEN),
     event.provider,
     event.model,
     event.timestamp ?? new Date().toISOString()
@@ -55,5 +59,10 @@ export function queryConstraintViolationSummary(): Array<{
        GROUP BY provider, stage_lost, verdict
        ORDER BY count DESC`
     )
-    .all() as Array<{ provider: string; stage_lost: string | null; verdict: string; count: number }>;
+    .all() as Array<{
+    provider: string;
+    stage_lost: string | null;
+    verdict: string;
+    count: number;
+  }>;
 }
