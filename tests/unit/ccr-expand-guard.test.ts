@@ -38,3 +38,17 @@ test("expandCcr: detects unresolved [dedup:ref sha=<8hex>] and ignores non-match
   // User text that merely resembles a marker (wrong length / non-hex) must not trigger
   assert.equal(hasUnresolvedCcrMarkers("Example: [dedup:ref sha=not-hex] or [CCR retrieve hash=123]"), false);
 });
+
+import { expandTextCcrMarkers } from "../../open-sse/services/compression/engines/ccr/expandCcr.ts";
+
+test("expandCcr: base64 PNG survives byte-for-byte in OpenAI and Anthropic shapes", () => {
+  const pngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const openaiUrl = `data:image/png;base64,${pngB64}`;
+  assert.equal(expandTextCcrMarkers(openaiUrl), openaiUrl);
+  assert.doesNotThrow(() =>
+    assertNoUnresolvedCcrMarkers([
+      { role: "user", content: [{ type: "image_url", image_url: { url: openaiUrl } }] },
+      { role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: pngB64 } }] },
+    ])
+  );
+});

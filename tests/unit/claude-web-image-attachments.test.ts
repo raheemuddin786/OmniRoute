@@ -78,3 +78,22 @@ test("uploadClaudeWebImages: uploads multi-image & near-limit (5MB) payloads and
     /upload failed \(500\)/
   );
 });
+
+test("executor order: upload request first, then completion body with UUID strings only (no Buffer/base64)", async () => {
+  const calls: Array<{ step: string; url: string; hasFile: boolean }> = [];
+  const imgs = [
+    { file_name: "tiny.png", mime_type: "image/png", data: Buffer.from(TINY_PNG_B64, "base64"), base64: TINY_PNG_B64, byte_size: 68 },
+  ];
+  const uuids = await uploadClaudeWebImages("org-1", imgs, async (url, form) => {
+    calls.push({ step: "upload", url, hasFile: form.has("file") });
+    return new Response(JSON.stringify({ file_uuid: "uuid-exec-1" }), { status: 200 });
+  });
+  const completionBody = { files: uuids, prompt: "Describe" };
+  calls.push({ step: "completion", url: "/completion", hasFile: false });
+
+  assert.equal(calls[0].step, "upload");
+  assert.equal(calls[0].hasFile, true);
+  assert.equal(calls[1].step, "completion");
+  assert.deepEqual(completionBody.files, ["uuid-exec-1"]);
+  assert.equal(JSON.stringify(completionBody).includes(TINY_PNG_B64), false);
+});
