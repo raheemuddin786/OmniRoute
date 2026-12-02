@@ -130,6 +130,13 @@ import { applyClineProtocolHeaders } from "@/shared/utils/clineAuth";
 import { isProbeContext } from "@/shared/utils/probeOrigin";
 import { assertDispatchUrlAllowed, dispatchGuarded } from "./dispatchPin.ts";
 import { dispatchWithGzipBody } from "./base/gzipRequestBody.ts";
+import {
+  checkCloudQuotaGate,
+  isProbeSignature,
+  buildLocalProbeResponse,
+  recordUpstreamOutcome,
+  acquireConnectionSlot,
+} from "../services/cloudQuotaGate.ts";
 // Header helpers extracted to a pure leaf; re-exported for external importers
 // (executors + tests) that import them from "./base.ts".
 export {
@@ -782,6 +789,44 @@ export class BaseExecutor {
       contextEditing,
     } = input;
     assertValidationCredentials(input.validationDispatch, credentials);
+    const estimatedTokensIn = Math.ceil(Buffer.byteLength(JSON.stringify(body || {}), "utf8") / 4);
+    const gateDecision = checkCloudQuotaGate(this.provider, model, {
+      isPing: model === "connection-test" || model === "model-sync" || isProbeContext(),
+      connectionId: credentials?.connectionId ?? null,
+      estimatedTokensIn,
+    });
+    if (!gateDecision.allowed) {
+      if (isProbeSignature(model, isProbeContext())) {
+        return {
+          response: buildLocalProbeResponse(this.provider, model, Boolean(stream)),
+          url: "",
+          headers: {},
+          transformedBody: body,
+        };
+      }
+      const retrySec = Math.ceil((gateDecision.retryAfterMs ?? 60_000) / 1000);
+      return {
+        response: new Response(
+          JSON.stringify({
+            error: {
+              message: gateDecision.reason || "Cloud quota gate limit reached",
+              type: "rate_limit_error",
+              code: "quota_gate_blocked",
+            },
+          }),
+          {
+            status: 429,
+            headers: {
+              "content-type": "application/json",
+              "retry-after": String(retrySec),
+            },
+          }
+        ),
+        url: "",
+        headers: {},
+        transformedBody: body,
+      };
+    }
     const fallbackCount = this.getFallbackCount();
     let lastError: unknown = null;
     let lastStatus = 0;
@@ -1046,7 +1091,7 @@ export class BaseExecutor {
           try {
             // Strict-validation fence (tip) first, then the connect-time DNS-rebinding guard
             // for operator-supplied base URLs (#13330) as the transport.
-            return await validationFetch(
+            const upstreamRes = await validationFetch(
               input.validationDispatch,
               this.provider,
               model,
@@ -1068,6 +1113,27 @@ export class BaseExecutor {
                   )
                 )
             )(requestUrl, optionsWithSignal);
+            recordUpstreamOutcome(
+              this.provider,
+              model,
+              requestCredentials?.connectionId,
+              upstreamRes.status,
+              upstreamRes.headers?.get("retry-after"),
+              upstreamRes.ok ? null : `HTTP ${upstreamRes.status}`,
+              Boolean(signal?.aborted)
+            );
+            return upstreamRes;
+          } catch (err) {
+            recordUpstreamOutcome(
+              this.provider,
+              model,
+              requestCredentials?.connectionId,
+              null,
+              null,
+              err,
+              Boolean(signal?.aborted)
+            );
+            throw err;
           } finally {
             if (timeoutId) clearTimeout(timeoutId);
           }
@@ -1619,7 +1685,47 @@ export class BaseExecutor {
           await gateOutboundRequest(`agentrouter:${url}`);
         }
 
-        let response = await fetchWithStartTimeout(url, fetchOptions);
+        const useQueue =
+          !isProbeContext() &&
+          (this.provider === "claude-web" ||
+            Boolean((gateDecision.policy as { maxConcurrent?: number }).maxConcurrent));
+        const slot = useQueue
+          ? await acquireConnectionSlot(
+              this.provider,
+              model,
+              activeCredentials?.connectionId ?? null
+            )
+          : { acquired: true, release: () => {} };
+        if (!slot.acquired) {
+          return {
+            response: new Response(
+              JSON.stringify({
+                error: {
+                  message: "Connection queue wait exceeded maxWaitMs",
+                  type: "rate_limit_error",
+                  code: "queue_timeout",
+                },
+              }),
+              {
+                status: 429,
+                headers: {
+                  "content-type": "application/json",
+                  "retry-after": String(Math.ceil((slot.retryAfterMs ?? 5000) / 1000)),
+                },
+              }
+            ),
+            url,
+            headers: finalHeaders,
+            transformedBody: body,
+          };
+        }
+
+        let response: Response;
+        try {
+          response = await fetchWithStartTimeout(url, fetchOptions);
+        } finally {
+          slot.release();
+        }
 
         if (openrouterFreeWindowAccountKey) {
           correctFromRateLimitHeaders(openrouterFreeWindowAccountKey, response.headers);
