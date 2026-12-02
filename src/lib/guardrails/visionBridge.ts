@@ -29,7 +29,7 @@ import {
   getVisionBridgeConfig,
   isVisionBridgeForcedModel,
 } from "@/shared/constants/visionBridgeDefaults";
-import { isTextOnlyChatTransport } from "@/shared/constants/visionModels";
+import { isNonChatModalityModel, isTextOnlyChatTransport } from "@/shared/constants/visionModels";
 import { resolveVisionBridgeRuntimeSettings } from "@/shared/constants/modalityBridgeDefaults";
 import { getBestVisionModel } from "./visionBridgeRouter";
 import { bridgeCacheKey, getSharedBridgeCacheFor } from "./modalityBridge/bridgeCache";
@@ -352,6 +352,10 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
     // does NOT currently filter models by vision capability, so without the
     // guardrail an image-bearing request assigned to a text-only model will
     // fail upstream with "does not support images".
+    if (isNonChatModalityModel(model)) {
+      return undefined;
+    }
+
     const isAuto = model === "auto" || model.startsWith("auto/");
     const isSpb =
       model === "auto/spb" ||
@@ -835,6 +839,7 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
       (requestedModelVision === false || forceVisionBridge) &&
       comboVisionBridgeDecision !== "skip";
     const noVisionCombo = comboVisionBridgeDecision === "no-vision";
+    let stubbedImageCount = 0;
     if (
       confirmedTextOnlyDirectTarget ||
       noVisionCombo ||
@@ -846,6 +851,7 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
         if (descriptions[i] == null) {
           descriptions[i] =
             `[Image ${i + 1}]: (unavailable — no vision-capable provider connected)`;
+          stubbedImageCount += 1;
         }
       }
     }
@@ -866,6 +872,12 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
         descriptions: descriptions.map((d, i) => d ?? `[Image ${i + 1}]: (unavailable)`),
         processingTimeMs: processingTime,
         visionModel: describeModel,
+        ...(stubbedImageCount > 0
+          ? {
+              gatewayWarning: `Vision bridge replaced ${stubbedImageCount} image(s) with unavailable placeholder(s) because no vision-capable provider is connected.`,
+              stubbedImageCount,
+            }
+          : {}),
       },
     };
   }

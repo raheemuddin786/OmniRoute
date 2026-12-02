@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isTextOnlyChatTransport, isVisionModelId } from "../../src/shared/constants/visionModels.ts";
+import {
+  isTextOnlyChatTransport,
+  isVisionModelId,
+} from "../../src/shared/constants/visionModels.ts";
 
 test("visionModels: claude-web/claude-sonnet-5-5 is vision-capable and not blacklisted as text-only", () => {
   assert.equal(isTextOnlyChatTransport("claude-web/claude-sonnet-5-5"), false);
@@ -15,4 +18,53 @@ test("visionModels: identifies lc-aieng embedding and reranker models as non-cha
   assert.equal(isNonChatModalityModel("lc-aieng/BAAI/bge-small-en-v1.5"), true);
   assert.equal(isNonChatModalityModel("lc-aieng/BAAI/bge-reranker-base"), true);
   assert.equal(isNonChatModalityModel("claude-web/claude-sonnet-5-5"), false);
+});
+
+test("P3: claude-opus-5, claude-sonnet-5, and claude-haiku-5 are recognized as vision-capable", () => {
+  assert.equal(isVisionModelId("claude-opus-5"), true);
+  assert.equal(isVisionModelId("claude-sonnet-5"), true);
+  assert.equal(isVisionModelId("claude-haiku-5"), true);
+});
+
+test("P4: VisionBridgeGuardrail.preCall skips non-chat modality models (embedding/reranker)", async () => {
+  const { VisionBridgeGuardrail } = await import("../../src/lib/guardrails/visionBridge.ts");
+  const guardrail = new VisionBridgeGuardrail();
+  const res = await guardrail.preCall(
+    {
+      model: "lc-aieng/BAAI/bge-reranker-base",
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }],
+        },
+      ],
+    },
+    {} as Parameters<typeof guardrail.preCall>[1]
+  );
+  assert.equal(res, undefined);
+});
+
+test("P2: VisionBridgeGuardrail.preCall emits meta.gatewayWarning when an image is stubbed", async () => {
+  const { VisionBridgeGuardrail } = await import("../../src/lib/guardrails/visionBridge.ts");
+  const guardrail = new VisionBridgeGuardrail({
+    resolveComboVisionDecision: async () => "no-vision",
+  });
+  const res = await guardrail.preCall(
+    {
+      model: "cloudflare-playground/llama",
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }],
+        },
+      ],
+    },
+    {} as Parameters<typeof guardrail.preCall>[1]
+  );
+  assert.ok(res);
+  assert.equal((res.meta as Record<string, unknown>)?.stubbedImageCount, 1);
+  assert.match(
+    String((res.meta as Record<string, unknown>)?.gatewayWarning ?? ""),
+    /unavailable placeholder/i
+  );
 });
