@@ -146,10 +146,18 @@ export function expandIncomingCcrMarkers<T extends IngressMessage[]>(
   }) as T;
 }
 
+const DEDUP_MARKER_REGEX = /\[dedup:ref sha=[a-f0-9]{8}\]/;
+
 export function hasUnresolvedCcrMarkers(text: string): boolean {
-  if (!text || typeof text !== "string" || !text.includes("CCR retrieve")) return false;
-  CCR_MARKER_REGEX.lastIndex = 0;
-  return CCR_MARKER_REGEX.test(text);
+  if (!text || typeof text !== "string") return false;
+  if (text.includes("CCR retrieve")) {
+    CCR_MARKER_REGEX.lastIndex = 0;
+    if (CCR_MARKER_REGEX.test(text)) return true;
+  }
+  if (text.includes("[dedup:ref sha=") && DEDUP_MARKER_REGEX.test(text)) {
+    return true;
+  }
+  return false;
 }
 
 export function assertNoUnresolvedCcrMarkers(messages: unknown[]): void {
