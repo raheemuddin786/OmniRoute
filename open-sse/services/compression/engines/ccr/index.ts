@@ -797,27 +797,10 @@ function processMessages(
 ): { messages: MessageLike[]; replacedCount: number } {
   let replacedCount = 0;
 
-  // Protect only the latest user text message so the model always sees the
-  // user's current prompt verbatim (while still compressing older history and
-  // first-turn other blocks).
-  let lastUserTextIdx = -1;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    if (m?.role === "user") {
-      const isPureToolResult =
-        Array.isArray(m.content) &&
-        m.content.length > 0 &&
-        (m.content as Array<Record<string, unknown>>).every((p) => p?.["type"] === "tool_result");
-      if (!isPureToolResult) {
-        lastUserTextIdx = i;
-        break;
-      }
-    }
-  }
-
-  const result = messages.map((msg, idx) => {
-    if (msg.role === "system") return { ...msg };
-    if (idx === lastUserTextIdx) return { ...msg };
+  // Never compress user messages (goals/prompts across turns must remain verbatim).
+  // Compression stays active on assistant history and tool outputs.
+  const result = messages.map((msg) => {
+    if (msg.role === "system" || msg.role === "user") return { ...msg };
 
     // H-fix1: skip tool outputs (OpenAI `role:"tool"` and Anthropic user
     // messages whose content is exclusively `tool_result` parts). When

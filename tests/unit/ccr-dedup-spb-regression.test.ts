@@ -10,12 +10,14 @@ describe("CCR + session-dedup + SPB-IR regression guards", () => {
     (_, i) => `Line ${i}: hospital static site rule ${"x".repeat(40)}`
   ).join("\n");
 
-  it("never compresses the latest user turn in CCR, while still compressing older history", () => {
+  it("never compresses any user turn (including turn 1 goal) in CCR, while still compressing assistant history", () => {
     const body = {
       tools: [{ type: "function", function: { name: "omniroute_ccr_retrieve" } }],
       messages: [
         { role: "user", content: longText },
         { role: "assistant", content: longText },
+        { role: "user", content: "turn 2" },
+        { role: "assistant", content: "ok" },
         { role: "user", content: longText },
       ],
     };
@@ -24,9 +26,11 @@ describe("CCR + session-dedup + SPB-IR regression guards", () => {
     assert.equal(res.compressed, true);
     const msgs = (res.body as { messages: Array<{ role: string; content: string }> }).messages;
 
-    const lastMsg = msgs[msgs.length - 1];
-    assert.equal(lastMsg.role, "user");
-    assert.equal(lastMsg.content, longText);
+    const userMsgs = msgs.filter((m) => m.role === "user");
+    assert.equal(userMsgs[0].content, longText);
+    assert.equal(userMsgs[2].content, longText);
+    const assistantMsgs = msgs.filter((m) => m.role === "assistant");
+    assert.equal(assistantMsgs[0].content.includes("[CCR retrieve hash="), true);
   });
 
   it("never injects CCR protocol or compresses when caller has no retrieve tool (S1/S2)", () => {
