@@ -8,7 +8,9 @@
 import {
   getEmbeddingProvider,
   getEmbeddingModelDefaultParams,
+  getEmbeddingModelMaxInputTokens,
   getEmbeddingModelModalities,
+  isLoopbackUrl,
   parseEmbeddingModel,
   type EmbeddingModality,
   type EmbeddingProvider,
@@ -1047,12 +1049,141 @@ async function executeEmbedding(
 }
 
 /** Handle one OpenAI-compatible embedding request. */
+const EMBEDDING_TOKEN_SAFETY_MARGIN = 0.85;
+const CHARS_PER_TOKEN_ESTIMATE = 2.5;
+
+export function estimateEmbeddingTokens(text: string): number {
+  return Math.ceil(text.length / CHARS_PER_TOKEN_ESTIMATE);
+}
+
+/**
+ * Split text into chunks fitting within `maxTokens * 0.85`, preferring
+ * paragraph/whitespace boundaries and never splitting a UTF-16 surrogate pair.
+ */
+export function chunkTextForEmbedding(text: string, maxTokens: number): string[] {
+  const safeTokens = Math.max(1, Math.floor(maxTokens * EMBEDDING_TOKEN_SAFETY_MARGIN));
+  const maxChars = Math.max(2, Math.floor(safeTokens * CHARS_PER_TOKEN_ESTIMATE));
+  if (text.length <= maxChars) return [text];
+
+  const chunks: string[] = [];
+  let start = 0;
+  while (start < text.length) {
+    let end = Math.min(text.length, start + maxChars);
+    if (end < text.length) {
+      // Avoid splitting a UTF-16 surrogate pair
+      const prevCode = text.charCodeAt(end - 1);
+      if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
+        end -= 1;
+      }
+      // Prefer paragraph or whitespace boundary in the latter half of the window
+      const minBoundary = start + Math.floor((end - start) * 0.5);
+      const paraIdx = end - 2 >= start ? text.lastIndexOf("\n\n", end - 2) : -1;
+      const nlIdx = end - 1 >= start ? text.lastIndexOf("\n", end - 1) : -1;
+      const wsIdx = end - 1 >= start ? text.lastIndexOf(" ", end - 1) : -1;
+      if (paraIdx >= minBoundary) {
+        end = paraIdx + 2;
+      } else if (nlIdx >= minBoundary) {
+        end = nlIdx + 1;
+      } else if (wsIdx >= minBoundary) {
+        end = wsIdx + 1;
+      }
+    }
+    if (end <= start) {
+      end = Math.min(text.length, start + maxChars);
+    }
+    chunks.push(text.slice(start, end));
+    start = end;
+  }
+  return chunks;
+}
+
+export function poolAndNormalizeEmbeddings(vectors: number[][]): number[] {
+  if (vectors.length === 0) return [];
+  const dim = vectors[0].length;
+  const mean = new Array<number>(dim).fill(0);
+  for (const vec of vectors) {
+    for (let i = 0; i < dim; i++) {
+      mean[i] += vec[i] ?? 0;
+    }
+  }
+  let normSq = 0;
+  for (let i = 0; i < dim; i++) {
+    mean[i] /= vectors.length;
+    normSq += mean[i] * mean[i];
+  }
+  const norm = Math.sqrt(normSq);
+  if (norm > 0) {
+    for (let i = 0; i < dim; i++) {
+      mean[i] /= norm;
+    }
+  }
+  return mean;
+}
+
 export async function handleEmbedding(params: HandleEmbeddingParams): Promise<EmbeddingResult> {
   const resolved = resolveEmbedding(params);
   const runtime = await createEmbeddingRuntime(params, resolved);
   if ("success" in runtime) return runtime;
   const modalityFailure = validateRequestedModalities(runtime);
   if (modalityFailure) return modalityFailure;
+
+  const rawInput = runtime.body.input;
+  const maxTokens =
+    getEmbeddingModelMaxInputTokens(runtime.provider, runtime.model ?? "") ??
+    (isLoopbackUrl(runtime.providerConfig?.baseUrl) ? 2048 : undefined);
+  if (maxTokens !== undefined && typeof rawInput === "string") {
+    const chunks = chunkTextForEmbedding(rawInput, maxTokens);
+    if (chunks.length > 1) {
+      const vectors: number[][] = [];
+      let totalPromptTokens = 0;
+      let totalTokens = 0;
+      let hasProviderUsage = false;
+      for (const chunk of chunks) {
+        const chunkRuntime: EmbeddingRuntime = {
+          ...runtime,
+          body: { ...runtime.body, input: chunk },
+        };
+        const chunkPrepared = await prepareEmbeddingRequest(chunkRuntime);
+        if ("success" in chunkPrepared) return chunkPrepared;
+        const chunkResult = await executeEmbedding(chunkRuntime, chunkPrepared);
+        if (!chunkResult.success) return chunkResult;
+        const resData = chunkResult.data as {
+          data?: Array<{ embedding?: unknown }>;
+          usage?: { prompt_tokens?: number; total_tokens?: number };
+        };
+        const vec = resData?.data?.[0]?.embedding;
+        if (!Array.isArray(vec)) {
+          return {
+            success: false,
+            status: 502,
+            error: "Cannot pool non-array (e.g. base64) embedding response across chunks",
+          };
+        }
+        vectors.push(vec as number[]);
+        if (typeof resData?.usage?.prompt_tokens === "number") {
+          hasProviderUsage = true;
+          totalPromptTokens += resData.usage.prompt_tokens;
+          totalTokens += resData.usage.total_tokens ?? resData.usage.prompt_tokens;
+        }
+      }
+      const pooled = poolAndNormalizeEmbeddings(vectors);
+      const fallbackTokens = estimateEmbeddingTokens(rawInput);
+      return {
+        success: true,
+        headers: new Headers({ "content-type": "application/json" }),
+        data: {
+          object: "list",
+          data: [{ object: "embedding", index: 0, embedding: pooled }],
+          model: runtime.model,
+          usage: {
+            prompt_tokens: hasProviderUsage ? totalPromptTokens : fallbackTokens,
+            total_tokens: hasProviderUsage ? totalTokens : fallbackTokens,
+          },
+        },
+      };
+    }
+  }
+
   const prepared = await prepareEmbeddingRequest(runtime);
   if ("success" in prepared) return prepared;
   runtime.log?.info(
