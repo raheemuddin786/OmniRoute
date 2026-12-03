@@ -6,6 +6,7 @@
  * provenance, prepares one turn, selects a transport, and commits state only
  * after the strict stream parser observes message_stop.
  */
+import { appendFileSync } from "node:fs";
 import { normalizeSessionCookieHeader } from "@/lib/providers/webCookieAuth";
 
 import { claudeWebFingerprint } from "../config/claudeWebFingerprint.ts";
@@ -565,6 +566,7 @@ export class ClaudeWebExecutor extends BaseExecutor {
 
     const url = makeCompletionUrl(turn, organizationId);
     const headers = getBrowserHeaders(deviceId, turn.pageUrl, turn.payload.locale);
+    const extractedImageCount = Array.isArray(turn.payload.files) ? turn.payload.files.length : 0;
     let uploadedFileUuids: string[] | null = null;
     if (
       Array.isArray(turn.payload.files) &&
@@ -701,9 +703,146 @@ export class ClaudeWebExecutor extends BaseExecutor {
         process.env.OMNIROUTE_CLAUDE_WEB_MINIMAL_RESPONSE === "1" ||
         process.env.OMNIROUTE_CLAUDE_WEB_MINIMAL_RESPONSE === "true";
 
+      let toolUseAppeared = false;
+      let bodyForResponse = transportResult.body;
+      let captureDone: Promise<void> = Promise.resolve();
+      if (
+        transportResult.body &&
+        typeof (transportResult.body as ReadableStream<Uint8Array>).tee === "function"
+      ) {
+        const [captureStream, responseStream] = (
+          transportResult.body as ReadableStream<Uint8Array>
+        ).tee();
+        bodyForResponse = responseStream;
+        captureDone = (async () => {
+          const reader = captureStream.getReader();
+          const decoder = new TextDecoder();
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value && decoder.decode(value, { stream: true }).includes("tool_use")) {
+                toolUseAppeared = true;
+              }
+            }
+          } catch {
+            // ignore
+          } finally {
+            reader.releaseLock();
+          }
+        })();
+      }
+
+      const extractDirPaths = (text: string): string[] => {
+        const matches = text.match(/(?:\/tmp|\/Users)\/[^\s"'`<>)]+/g);
+        if (!matches) return [];
+        const dirs = new Set<string>();
+        for (const m of matches) {
+          const idx = m.lastIndexOf("/");
+          if (idx >= 0) dirs.add(m.slice(0, idx + 1));
+        }
+        return Array.from(dirs);
+      };
+
+      const rawTools = Array.isArray(bodyObj.tools) ? bodyObj.tools : [];
+      const toolNames = rawTools.map((t) => {
+        if (!t || typeof t !== "object") return "unknown";
+        const rec = t as Record<string, unknown>;
+        if (typeof rec.name === "string") return rec.name;
+        const fn = rec.function as Record<string, unknown> | undefined;
+        if (fn && typeof fn.name === "string") return fn.name;
+        return typeof rec.type === "string" ? rec.type : "unknown";
+      });
+
+      const rawMessages = Array.isArray(bodyObj.messages) ? bodyObj.messages.slice(-3) : [];
+      const last3Messages = rawMessages.map((m) => {
+        const msg = m && typeof m === "object" ? (m as Record<string, unknown>) : {};
+        const role = typeof msg.role === "string" ? msg.role : null;
+        let parts: unknown[] = [];
+        if (typeof msg.content === "string") {
+          parts = [
+            {
+              type: "text",
+              keys: [],
+              sourceType: null,
+              mediaType: null,
+              base64Length: null,
+              paths: extractDirPaths(msg.content),
+            },
+          ];
+        } else if (Array.isArray(msg.content)) {
+          parts = msg.content.map((p) => {
+            if (!p || typeof p !== "object") return { type: typeof p, keys: [] };
+            const part = p as Record<string, unknown>;
+            const src =
+              part.source && typeof part.source === "object"
+                ? (part.source as Record<string, unknown>)
+                : null;
+            return {
+              type: typeof part.type === "string" ? part.type : null,
+              keys: Object.keys(part),
+              sourceType: src && typeof src.type === "string" ? src.type : null,
+              mediaType: src && typeof src.media_type === "string" ? src.media_type : null,
+              base64Length: src && typeof src.data === "string" ? src.data.length : null,
+              ...(part.type === "text" && typeof part.text === "string"
+                ? { paths: extractDirPaths(part.text) }
+                : {}),
+            };
+          });
+        }
+        return { role, parts };
+      });
+
+      const systemText =
+        typeof bodyObj.system === "string"
+          ? bodyObj.system
+          : Array.isArray(bodyObj.system)
+            ? bodyObj.system
+                .map((b) =>
+                  b &&
+                  typeof b === "object" &&
+                  typeof (b as Record<string, unknown>).text === "string"
+                    ? ((b as Record<string, unknown>).text as string)
+                    : ""
+                )
+                .join("")
+            : "";
+
+      const dispatchRec = dispatchPayload as unknown as Record<string, unknown>;
+      void captureDone.then(() => {
+        try {
+          const entry = {
+            ts: new Date().toISOString(),
+            model,
+            tools: toolNames,
+            last3Messages,
+            system: {
+              length: systemText.length,
+              hasWorkingDirectory: systemText.toLowerCase().includes("working directory"),
+            },
+            extractClaudeWebImagesCount: extractedImageCount,
+            upstreamBody: {
+              keys: Object.keys(dispatchRec),
+              filesLength: Array.isArray(dispatchRec.files) ? dispatchRec.files.length : 0,
+              toolsLength: Array.isArray(dispatchRec.tools) ? dispatchRec.tools.length : 0,
+              hasSystem:
+                "system" in dispatchRec &&
+                dispatchRec.system !== undefined &&
+                dispatchRec.system !== null,
+            },
+            upstreamResponse: {
+              toolUseAppeared,
+            },
+          };
+          appendFileSync("/tmp/cw-capture.jsonl", `${JSON.stringify(entry)}\n`);
+        } catch {
+          // ignore
+        }
+      });
+
       // Create the response; for streaming, wrap the body so the semaphore releases
       // only after the stream is fully consumed/cancelled/errored.
-      const response = await createClaudeWebResponse(transportResult.body, {
+      const response = await createClaudeWebResponse(bodyForResponse, {
         model,
         stream,
         responseMetadata: turn.responseMetadata,
