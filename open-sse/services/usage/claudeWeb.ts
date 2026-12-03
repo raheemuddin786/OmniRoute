@@ -78,46 +78,72 @@ export async function getClaudeWebUsage(
     const usedRequests = Number(row?.requestCount ?? 0);
     const usedTokens = Number(row?.totalTokens ?? 0);
 
+    const connRow = db
+      .prepare(
+        `SELECT rate_limited_until AS rateLimitedUntil, error_code AS errorCode
+         FROM provider_connections WHERE id = ?`
+      )
+      .get(connectionId) as
+      { rateLimitedUntil?: string | null; errorCode?: string | null } | undefined;
+
+    const rateLimitedUntilMs = connRow?.rateLimitedUntil
+      ? Date.parse(connRow.rateLimitedUntil)
+      : NaN;
+    const isActivelyRateLimited =
+      Number.isFinite(rateLimitedUntilMs) && rateLimitedUntilMs > Date.now();
+
     let resetAtIso: string | null = null;
-    if (row?.earliestInWindow) {
+    if (isActivelyRateLimited) {
+      resetAtIso = new Date(rateLimitedUntilMs).toISOString();
+    } else if (row?.earliestInWindow) {
       const earliestMs = Date.parse(row.earliestInWindow);
       if (Number.isFinite(earliestMs)) {
         resetAtIso = new Date(earliestMs + DEFAULT_QUOTA_WINDOW_MS).toISOString();
       }
     }
 
-    const remainingRequests = Math.max(0, CLAUDE_WEB_ESTIMATED_WINDOW_REQUESTS - usedRequests);
-    const remainingReqPct = Math.round(
-      (remainingRequests / CLAUDE_WEB_ESTIMATED_WINDOW_REQUESTS) * 100
-    );
+    const remainingRequests = isActivelyRateLimited
+      ? 0
+      : Math.max(0, CLAUDE_WEB_ESTIMATED_WINDOW_REQUESTS - usedRequests);
+    const remainingReqPct = isActivelyRateLimited
+      ? 0
+      : Math.round((remainingRequests / CLAUDE_WEB_ESTIMATED_WINDOW_REQUESTS) * 100);
 
-    const remainingTokens = Math.max(0, CLAUDE_WEB_ESTIMATED_WINDOW_TOKENS - usedTokens);
-    const remainingTokenPct = Math.round(
-      (remainingTokens / CLAUDE_WEB_ESTIMATED_WINDOW_TOKENS) * 100
-    );
+    const remainingTokens = isActivelyRateLimited
+      ? 0
+      : Math.max(0, CLAUDE_WEB_ESTIMATED_WINDOW_TOKENS - usedTokens);
+    const remainingTokenPct = isActivelyRateLimited
+      ? 0
+      : Math.round((remainingTokens / CLAUDE_WEB_ESTIMATED_WINDOW_TOKENS) * 100);
+
+    const quotaSource = isActivelyRateLimited ? "rateLimitState" : "localTelemetry";
 
     return {
       plan: "Claude Web (Pro/Team)",
       quotas: {
         rolling_5h_requests: {
-          used: usedRequests,
+          used: isActivelyRateLimited
+            ? Math.max(usedRequests, CLAUDE_WEB_ESTIMATED_WINDOW_REQUESTS)
+            : usedRequests,
           total: CLAUDE_WEB_ESTIMATED_WINDOW_REQUESTS,
           remaining: remainingRequests,
           remainingPercentage: remainingReqPct,
           resetAt: resetAtIso,
           unlimited: false,
           fractionReported: true,
-          quotaSource: "localTelemetry",
+          quotaSource,
         },
         rolling_5h_tokens: {
-          used: usedTokens,
+          used: isActivelyRateLimited
+            ? Math.max(usedTokens, CLAUDE_WEB_ESTIMATED_WINDOW_TOKENS)
+            : usedTokens,
           total: CLAUDE_WEB_ESTIMATED_WINDOW_TOKENS,
           remaining: remainingTokens,
           remainingPercentage: remainingTokenPct,
           resetAt: resetAtIso,
           unlimited: false,
           fractionReported: true,
-          quotaSource: "localTelemetry",
+          quotaSource,
         },
       },
     };
