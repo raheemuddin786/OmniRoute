@@ -42,6 +42,7 @@ import { isClaudeWebChallenge, sendClaudeWebDirect } from "./claude-web/transpor
 import { wrapReadableStreamWithFinalize } from "../handlers/chatCore/streamFinalize.ts";
 
 const CLAUDE_WEB_API_BASE = "https://claude.ai/api";
+const CLAUDE_WEB_ORIGIN = new URL(CLAUDE_WEB_API_BASE).origin;
 const CLAUDE_WEB_ORGS_URL = `${CLAUDE_WEB_API_BASE}/organizations`;
 const CLAUDE_SESSION_COOKIE_NAME = "sessionKey";
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
@@ -573,7 +574,7 @@ export class ClaudeWebExecutor extends BaseExecutor {
       const uploadHeaders: Record<string, string> = {
         ...headers,
         cookie: cookieHeader,
-        origin: CLAUDE_WEB_BASE_URL,
+        origin: CLAUDE_WEB_ORIGIN,
         referer: turn.pageUrl,
       };
       delete uploadHeaders["content-type"];
