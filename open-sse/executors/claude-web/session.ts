@@ -380,8 +380,24 @@ function resolveCompletionConversation(
   context: PrepareTurnContext,
   userIndex: number
 ): CompletionConversationState {
-  const lookupKey = makeCacheKey(context.accountScope, context.messages.slice(0, userIndex));
-  const cached = lookupCache(lookupKey);
+  const prefix = context.messages.slice(0, userIndex);
+  let lookupKey = makeCacheKey(context.accountScope, prefix);
+  let cached = lookupCache(lookupKey);
+  if (!cached) {
+    // Tool-use turns place role:"tool" messages between the last assistant message
+    // and the next user message; match against the prefix ending at that assistant turn.
+    for (let i = prefix.length - 1; i >= 0; i -= 1) {
+      if (prefix[i].role === "assistant") {
+        const assistantPrefixKey = makeCacheKey(context.accountScope, prefix.slice(0, i + 1));
+        const assistantCached = lookupCache(assistantPrefixKey);
+        if (assistantCached) {
+          lookupKey = assistantPrefixKey;
+          cached = assistantCached;
+        }
+        break;
+      }
+    }
+  }
   const cacheMatchesExplicitConversation =
     !context.explicitConversationId || cached?.conversationId === context.explicitConversationId;
   const cachedParent = cacheMatchesExplicitConversation ? cached?.parentMessageUuid : undefined;

@@ -382,6 +382,16 @@ function extractSystemPrompt(messages: unknown[]): string | undefined {
   return systemParts.length > 0 ? systemParts.join("\n\n") : undefined;
 }
 
+function currentTurnMessages(messages: unknown[]): unknown[] {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (isRecord(m) && m.role === "assistant") {
+      return messages.slice(i + 1);
+    }
+  }
+  return messages;
+}
+
 function buildClaudeWebPayload(
   body: Record<string, unknown>,
   model: string,
@@ -389,7 +399,11 @@ function buildClaudeWebPayload(
   turn: ClaudeWebTurnFields
 ): ClaudeWebRequestPayload {
   const thinking = resolveClaudeWebThinkingMode(model, reasoningEffort);
-  const systemPrompt = extractSystemPrompt(Array.isArray(body.messages) ? body.messages : []);
+  const allMessages = Array.isArray(body.messages) ? body.messages : [];
+  const systemPrompt = extractSystemPrompt(allMessages);
+  // Continuing an existing claude.ai conversation already has prior turns'
+  // attachments and uploaded files on the server; only attach current-turn items.
+  const attachmentSource = turn.isNewConversation ? allMessages : currentTurnMessages(allMessages);
   return {
     prompt: turn.prompt,
     model,
@@ -402,9 +416,9 @@ function buildClaudeWebPayload(
       assistant_message_uuid: turn.assistantMessageUuid,
     },
     ...(turn.parentMessageUuid ? { parent_message_uuid: turn.parentMessageUuid } : {}),
-    attachments: extractClaudeWebAttachments(Array.isArray(body.messages) ? body.messages : []),
+    attachments: extractClaudeWebAttachments(attachmentSource),
     effort: thinking.effort,
-    files: extractClaudeWebImages(Array.isArray(body.messages) ? body.messages : []),
+    files: extractClaudeWebImages(attachmentSource),
     sync_sources: [],
     rendering_mode: "messages",
     thinking_mode: thinking.thinkingMode,
