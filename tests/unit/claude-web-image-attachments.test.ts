@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { extractClaudeWebImages, extractClaudeWebAttachments } from "../../open-sse/executors/claude-web/attachments.ts";
+import {
+  extractClaudeWebImages,
+  extractClaudeWebAttachments,
+} from "../../open-sse/executors/claude-web/attachments.ts";
 import { transformToClaude } from "../../open-sse/executors/claude-web/payload.ts";
 
 const TINY_PNG_B64 =
@@ -62,8 +65,20 @@ import { uploadClaudeWebImages } from "../../open-sse/executors/claude-web/attac
 test("uploadClaudeWebImages: uploads multi-image & near-limit (5MB) payloads and handles upload failure", async () => {
   const bigBuf = Buffer.alloc(5 * 1024 * 1024, 1);
   const imgs = [
-    { file_name: "a.png", mime_type: "image/png", data: Buffer.from(TINY_PNG_B64, "base64"), base64: TINY_PNG_B64, byte_size: 68 },
-    { file_name: "big.jpg", mime_type: "image/jpeg", data: bigBuf, base64: "", byte_size: bigBuf.length },
+    {
+      file_name: "a.png",
+      mime_type: "image/png",
+      data: Buffer.from(TINY_PNG_B64, "base64"),
+      base64: TINY_PNG_B64,
+      byte_size: 68,
+    },
+    {
+      file_name: "big.jpg",
+      mime_type: "image/jpeg",
+      data: bigBuf,
+      base64: "",
+      byte_size: bigBuf.length,
+    },
   ];
 
   let count = 0;
@@ -74,7 +89,8 @@ test("uploadClaudeWebImages: uploads multi-image & near-limit (5MB) payloads and
   assert.deepEqual(uuids, ["uuid-1", "uuid-2"]);
 
   await assert.rejects(
-    () => uploadClaudeWebImages("org-1", [imgs[0]], async () => new Response("err", { status: 500 })),
+    () =>
+      uploadClaudeWebImages("org-1", [imgs[0]], async () => new Response("err", { status: 500 })),
     /upload failed \(500\)/
   );
 });
@@ -82,7 +98,13 @@ test("uploadClaudeWebImages: uploads multi-image & near-limit (5MB) payloads and
 test("executor order: upload request first, then completion body with UUID strings only (no Buffer/base64)", async () => {
   const calls: Array<{ step: string; url: string; hasFile: boolean }> = [];
   const imgs = [
-    { file_name: "tiny.png", mime_type: "image/png", data: Buffer.from(TINY_PNG_B64, "base64"), base64: TINY_PNG_B64, byte_size: 68 },
+    {
+      file_name: "tiny.png",
+      mime_type: "image/png",
+      data: Buffer.from(TINY_PNG_B64, "base64"),
+      base64: TINY_PNG_B64,
+      byte_size: 68,
+    },
   ];
   const uuids = await uploadClaudeWebImages("org-1", imgs, async (url, form) => {
     calls.push({ step: "upload", url, hasFile: form.has("file") });
@@ -96,4 +118,39 @@ test("executor order: upload request first, then completion body with UUID strin
   assert.equal(calls[1].step, "completion");
   assert.deepEqual(completionBody.files, ["uuid-exec-1"]);
   assert.equal(JSON.stringify(completionBody).includes(TINY_PNG_B64), false);
+});
+
+test("extractClaudeWebImages: extracts images from Anthropic tool_result and OpenAI tool messages", () => {
+  const anthropicToolResult = extractClaudeWebImages([
+    { role: "assistant", content: "Calling Read" },
+    {
+      role: "user",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "toolu_1",
+          content: [
+            {
+              type: "image",
+              source: { type: "base64", media_type: "image/png", data: TINY_PNG_B64 },
+            },
+          ],
+        },
+      ],
+    },
+  ]);
+  assert.equal(anthropicToolResult.length, 1);
+  assert.equal(anthropicToolResult[0].mime_type, "image/png");
+
+  const openaiToolMsg = extractClaudeWebImages([
+    { role: "assistant", content: "Calling Read" },
+    {
+      role: "tool",
+      content: [
+        { type: "image_url", image_url: { url: `data:image/jpeg;base64,${TINY_PNG_B64}` } },
+      ],
+    },
+  ]);
+  assert.equal(openaiToolMsg.length, 1);
+  assert.equal(openaiToolMsg[0].mime_type, "image/jpeg");
 });

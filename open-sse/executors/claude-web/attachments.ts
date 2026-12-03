@@ -120,55 +120,75 @@ function decodeImageDataUrl(url: string): { mime: string; base64: string; data: 
   }
 }
 
-/** Extract binary image parts from the latest user message (OpenAI, Anthropic, or Responses shape). */
-export function extractClaudeWebImages(messages: unknown[]): ClaudeWebImagePart[] {
-  let content: unknown;
-  for (const candidate of messages) {
-    if (isRecord(candidate) && candidate.role === "user") content = candidate.content;
+function extractImageFromPart(part: unknown, index: number, out: ClaudeWebImagePart[]): void {
+  if (!isRecord(part)) return;
+  if (part.type === "tool_result" && Array.isArray(part.content)) {
+    part.content.forEach((nested, j) => extractImageFromPart(nested, index * 100 + j, out));
+    return;
   }
-  if (!Array.isArray(content)) return [];
-  const out: ClaudeWebImagePart[] = [];
-  content.forEach((part, i) => {
-    if (!isRecord(part)) return;
-    let url: string | null = null;
-    let name = "";
 
-    if (
-      part.type === "image_url" &&
-      isRecord(part.image_url) &&
-      typeof part.image_url.url === "string"
-    ) {
-      url = part.image_url.url;
-    } else if (part.type === "input_image" && typeof part.image_url === "string") {
-      url = part.image_url;
-    } else if (part.type === "image" && isRecord(part.source) && part.source.type === "base64") {
-      const mediaType =
-        typeof part.source.media_type === "string" ? part.source.media_type.toLowerCase() : "";
-      const b64 = typeof part.source.data === "string" ? part.source.data : "";
-      if (mediaType.startsWith("image/") && b64) {
-        url = `data:${mediaType};base64,${b64}`;
-      }
-    } else if (
-      part.type === "file" &&
-      isRecord(part.file) &&
-      typeof part.file.file_data === "string"
-    ) {
-      url = part.file.file_data;
-      if (typeof part.file.filename === "string") name = part.file.filename;
+  let url: string | null = null;
+  let name = "";
+
+  if (
+    part.type === "image_url" &&
+    isRecord(part.image_url) &&
+    typeof part.image_url.url === "string"
+  ) {
+    url = part.image_url.url;
+  } else if (part.type === "input_image" && typeof part.image_url === "string") {
+    url = part.image_url;
+  } else if (part.type === "image" && isRecord(part.source) && part.source.type === "base64") {
+    const mediaType =
+      typeof part.source.media_type === "string" ? part.source.media_type.toLowerCase() : "";
+    const b64 = typeof part.source.data === "string" ? part.source.data : "";
+    if (mediaType.startsWith("image/") && b64) {
+      url = `data:${mediaType};base64,${b64}`;
     }
+  } else if (
+    part.type === "file" &&
+    isRecord(part.file) &&
+    typeof part.file.file_data === "string"
+  ) {
+    url = part.file.file_data;
+    if (typeof part.file.filename === "string") name = part.file.filename;
+  }
 
-    if (!url) return;
-    const decoded = decodeImageDataUrl(url);
-    if (!decoded) return;
-    const ext = IMAGE_MIME_EXT[decoded.mime] || "bin";
-    out.push({
-      file_name: name || `image-${i + 1}.${ext}`,
-      mime_type: decoded.mime,
-      data: decoded.data,
-      base64: decoded.base64,
-      byte_size: decoded.data.length,
-    });
+  if (!url) return;
+  const decoded = decodeImageDataUrl(url);
+  if (!decoded) return;
+  const ext = IMAGE_MIME_EXT[decoded.mime] || "bin";
+  out.push({
+    file_name: name || `image-${index + 1}.${ext}`,
+    mime_type: decoded.mime,
+    data: decoded.data,
+    base64: decoded.base64,
+    byte_size: decoded.data.length,
   });
+}
+
+/**
+ * Extract binary image parts from the current turn (latest user message,
+ * Anthropic `tool_result` blocks, and OpenAI `role: "tool"` messages).
+ */
+export function extractClaudeWebImages(messages: unknown[]): ClaudeWebImagePart[] {
+  let turnStart = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const candidate = messages[i];
+    if (isRecord(candidate) && candidate.role === "assistant") {
+      turnStart = i + 1;
+      break;
+    }
+  }
+
+  const out: ClaudeWebImagePart[] = [];
+  for (let i = turnStart; i < messages.length; i++) {
+    const candidate = messages[i];
+    if (!isRecord(candidate)) continue;
+    if (candidate.role !== "user" && candidate.role !== "tool") continue;
+    if (!Array.isArray(candidate.content)) continue;
+    candidate.content.forEach((part, j) => extractImageFromPart(part, j, out));
+  }
   return out;
 }
 
