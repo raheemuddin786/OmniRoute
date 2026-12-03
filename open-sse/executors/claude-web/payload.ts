@@ -1,6 +1,10 @@
 // Pure Claude-web payload construction (types + transforms + default tools/style).
 // Extracted verbatim from claude-web.ts. No host state, no fetch/auth.
-import { extractClaudeWebAttachments, extractClaudeWebImages } from "./attachments.ts";
+import {
+  extractClaudeWebAttachments,
+  extractClaudeWebImages,
+  sanitizeClaudeWebLocalImageMarkers,
+} from "./attachments.ts";
 import { randomUUID } from "crypto";
 import { claude_webProvider } from "../../config/providers/registry/claude/web/index.ts";
 
@@ -405,7 +409,7 @@ function buildClaudeWebPayload(
   // attachments and uploaded files on the server; only attach current-turn items.
   const attachmentSource = turn.isNewConversation ? allMessages : currentTurnMessages(allMessages);
   return {
-    prompt: turn.prompt,
+    prompt: sanitizeClaudeWebLocalImageMarkers(turn.prompt),
     model,
     timezone: turn.timezone,
     personalized_styles: getDefaultPersonalizedStyle(systemPrompt),

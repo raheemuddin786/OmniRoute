@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 
 /**
  * Claude Web attachment extraction (#14742).
@@ -17,6 +20,111 @@ export interface ClaudeWebAttachment {
 }
 
 const DATA_URL_RE = /^data:([^;,]+)((?:;[^;,]+)*),(.*)$/s;
+const LOCAL_IMAGE_SOURCE_RE = /\[Image:\s*source:\s*([^\]]+?)\s*\]/g;
+
+export function sanitizeClaudeWebLocalImageMarkers(prompt: string): string {
+  return prompt.replace(LOCAL_IMAGE_SOURCE_RE, "[Image]");
+}
+
+function getAllowedLocalImageRoots(): string[] {
+  const roots = [os.tmpdir(), "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"];
+  const resolved: string[] = [];
+  for (const root of roots) {
+    try {
+      resolved.push(fs.realpathSync(root));
+    } catch {
+      resolved.push(path.resolve(root));
+    }
+  }
+  return [...new Set(resolved)];
+}
+
+function isInsideAllowedRoot(realPath: string, allowedRoots: string[]): boolean {
+  return allowedRoots.some((root) => {
+    const normalizedRoot = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+    return realPath.startsWith(normalizedRoot);
+  });
+}
+
+function detectImageMimeFromMagicBytes(buf: Buffer): string | null {
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (buf.length >= 4 && buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+    return "image/gif";
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
+
+function loadLocalImageFromPath(rawPath: string): ClaudeWebImagePart | null {
+  try {
+    const resolved = path.resolve(rawPath);
+    const realPath = fs.realpathSync(resolved);
+    const allowedRoots = getAllowedLocalImageRoots();
+    if (!isInsideAllowedRoot(realPath, allowedRoots)) {
+      console.warn(`[claude-web] Rejected local image path outside allowed roots: ${rawPath}`);
+      return null;
+    }
+    const stat = fs.statSync(realPath);
+    if (!stat.isFile() || stat.size <= 0) {
+      console.warn(`[claude-web] Local image path is not a non-empty file: ${rawPath}`);
+      return null;
+    }
+    const maxBytes = getMaxClaudeWebTotalBytes();
+    if (stat.size > maxBytes) {
+      console.warn(
+        `[claude-web] Local image exceeds size limit (${stat.size} > ${maxBytes}): ${rawPath}`
+      );
+      return null;
+    }
+    const data = fs.readFileSync(realPath);
+    const mime = detectImageMimeFromMagicBytes(data);
+    if (!mime) {
+      console.warn(`[claude-web] Local file is not a supported image (magic bytes): ${rawPath}`);
+      return null;
+    }
+    return {
+      file_name: path.basename(realPath),
+      mime_type: mime,
+      data,
+      base64: data.toString("base64"),
+      byte_size: data.length,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[claude-web] Failed to load local image ${rawPath}: ${msg}`);
+    return null;
+  }
+}
+
+function extractLocalImagesFromText(text: string, out: ClaudeWebImagePart[]): void {
+  LOCAL_IMAGE_SOURCE_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = LOCAL_IMAGE_SOURCE_RE.exec(text)) !== null) {
+    const img = loadLocalImageFromPath(match[1]);
+    if (img) out.push(img);
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -122,6 +230,10 @@ function decodeImageDataUrl(url: string): { mime: string; base64: string; data: 
 
 function extractImageFromPart(part: unknown, index: number, out: ClaudeWebImagePart[]): void {
   if (!isRecord(part)) return;
+  if (part.type === "text" && typeof part.text === "string") {
+    extractLocalImagesFromText(part.text, out);
+    return;
+  }
   if (part.type === "tool_result" && Array.isArray(part.content)) {
     part.content.forEach((nested, j) => extractImageFromPart(nested, index * 100 + j, out));
     return;
@@ -186,6 +298,10 @@ export function extractClaudeWebImages(messages: unknown[]): ClaudeWebImagePart[
     const candidate = messages[i];
     if (!isRecord(candidate)) continue;
     if (candidate.role !== "user" && candidate.role !== "tool") continue;
+    if (typeof candidate.content === "string") {
+      extractLocalImagesFromText(candidate.content, out);
+      continue;
+    }
     if (!Array.isArray(candidate.content)) continue;
     candidate.content.forEach((part, j) => extractImageFromPart(part, j, out));
   }

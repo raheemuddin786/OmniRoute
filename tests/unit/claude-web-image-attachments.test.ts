@@ -1,8 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import {
   extractClaudeWebImages,
   extractClaudeWebAttachments,
+  sanitizeClaudeWebLocalImageMarkers,
+  uploadClaudeWebImages,
 } from "../../open-sse/executors/claude-web/attachments.ts";
 import { transformToClaude } from "../../open-sse/executors/claude-web/payload.ts";
 
@@ -153,4 +158,51 @@ test("extractClaudeWebImages: extracts images from Anthropic tool_result and Ope
   ]);
   assert.equal(openaiToolMsg.length, 1);
   assert.equal(openaiToolMsg[0].mime_type, "image/jpeg");
+});
+
+test("extractClaudeWebImages: extracts local image path from Desktop [Image: source: ...] marker and sanitizes prompt", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-web-img-"));
+  const imgPath = path.join(tmpDir, "1.png");
+  fs.writeFileSync(imgPath, Buffer.from(TINY_PNG_B64, "base64"));
+
+  try {
+    const messages = [
+      {
+        role: "user",
+        content: [{ type: "text", text: `Look at this:\n[Image: source: ${imgPath}]` }],
+      },
+    ];
+    const images = extractClaudeWebImages(messages);
+    assert.equal(images.length, 1);
+    assert.equal(images[0].file_name, "1.png");
+    assert.equal(images[0].mime_type, "image/png");
+    assert.equal(images[0].base64, TINY_PNG_B64);
+
+    const sanitized = sanitizeClaudeWebLocalImageMarkers(
+      `Look at this:\n[Image: source: ${imgPath}]`
+    );
+    assert.equal(sanitized, "Look at this:\n[Image]");
+
+    const uuids = await uploadClaudeWebImages("org-1", images, async () => {
+      return new Response(JSON.stringify({ file_uuid: "uuid-local-1" }), { status: 200 });
+    });
+    assert.deepEqual(uuids, ["uuid-local-1"]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("extractClaudeWebImages: rejects unauthorized local paths outside allowed roots", () => {
+  const messages = [
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "[Image: source: /etc/passwd]" },
+        { type: "text", text: "[Image: source: /tmp/../../etc/passwd]" },
+        { type: "text", text: "[Image: source: /tmp/nonexistent-image-12345.png]" },
+      ],
+    },
+  ];
+  const images = extractClaudeWebImages(messages);
+  assert.equal(images.length, 0);
 });
