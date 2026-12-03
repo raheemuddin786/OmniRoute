@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 /**
  * Claude Web attachment extraction (#14742).
  *
@@ -170,10 +172,18 @@ export function extractClaudeWebImages(messages: unknown[]): ClaudeWebImagePart[
   return out;
 }
 
-import { createHash } from "node:crypto";
+const DEFAULT_MAX_CLAUDE_WEB_IMAGES = 10;
+const DEFAULT_MAX_CLAUDE_WEB_TOTAL_BYTES = 20 * 1024 * 1024;
 
-const MAX_CLAUDE_WEB_IMAGES = 10;
-const MAX_CLAUDE_WEB_TOTAL_BYTES = 20 * 1024 * 1024;
+function getMaxClaudeWebImages(): number {
+  const raw = Number(process.env.OMNIROUTE_CLAUDE_WEB_MAX_IMAGES);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_MAX_CLAUDE_WEB_IMAGES;
+}
+
+function getMaxClaudeWebTotalBytes(): number {
+  const raw = Number(process.env.OMNIROUTE_CLAUDE_WEB_MAX_IMAGE_BYTES);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_MAX_CLAUDE_WEB_TOTAL_BYTES;
+}
 
 export async function uploadClaudeWebImages(
   organizationId: string,
@@ -181,15 +191,17 @@ export async function uploadClaudeWebImages(
   uploadFn: (url: string, formData: FormData) => Promise<Response>
 ): Promise<string[]> {
   if (images.length === 0) return [];
-  if (images.length > MAX_CLAUDE_WEB_IMAGES) {
+  const maxImages = getMaxClaudeWebImages();
+  if (images.length > maxImages) {
     throw new Error(
-      `Claude Web image upload limit exceeded: ${images.length} images (max ${MAX_CLAUDE_WEB_IMAGES})`
+      `Claude Web image upload limit exceeded: ${images.length} images (max ${maxImages})`
     );
   }
+  const maxTotalBytes = getMaxClaudeWebTotalBytes();
   const totalBytes = images.reduce((sum, img) => sum + (img.byte_size || img.data.length), 0);
-  if (totalBytes > MAX_CLAUDE_WEB_TOTAL_BYTES) {
+  if (totalBytes > maxTotalBytes) {
     throw new Error(
-      `Claude Web image upload size limit exceeded: ${totalBytes} bytes (max ${MAX_CLAUDE_WEB_TOTAL_BYTES})`
+      `Claude Web image upload size limit exceeded: ${totalBytes} bytes (max ${maxTotalBytes})`
     );
   }
 
