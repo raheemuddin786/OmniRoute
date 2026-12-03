@@ -332,4 +332,32 @@ describe("Claude Web conversation sessions", () => {
     assert.ok(turn.payload.prompt.includes("[Image]"));
     assert.equal(turn.operation, "completion");
   });
+
+  it("stabilizes cache key across growing history and intermediate tool turns (isNewConversation: false)", () => {
+    const first = prepareClaudeWebTurn(
+      input({
+        messages: [{ role: "user", content: "initial anchor prompt" }],
+      })
+    );
+    assert.equal(first.pageUrl, "https://claude.ai/new");
+    commitClaudeWebTurn(first, "calling tool");
+
+    const second = prepareClaudeWebTurn(
+      input({
+        messages: [
+          { role: "system", content: "updated system framing" },
+          { role: "user", content: "initial anchor prompt" },
+          { role: "assistant", content: "calling tool (with fluctuating metadata)" },
+          { role: "tool", content: [{ type: "text", text: "tool output 1" }] },
+          { role: "user", content: "follow-up delta" },
+        ],
+      })
+    );
+
+    assert.equal(second.conversationId, first.conversationId);
+    assert.equal(second.pageUrl, `https://claude.ai/chat/${first.conversationId}`);
+    assert.equal("parent_message_uuid" in second.payload, true);
+    assert.equal("create_conversation_params" in second.payload, false);
+    assert.equal(second.payload.prompt, "follow-up delta");
+  });
 });
