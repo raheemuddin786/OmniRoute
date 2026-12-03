@@ -177,7 +177,10 @@ export async function getUsageForProvider(
     case "claude-web":
       return await (
         await import("./usage/claudeWeb.ts")
-      ).getClaudeWebUsage(id || "", connection as unknown as Record<string, unknown>);
+      ).getClaudeWebUsage(id || "", {
+        ...(connection as unknown as Record<string, unknown>),
+        ...(accessToken ? { accessToken } : {}),
+      });
     case "codex":
       // The Codex leaf gates at the actual fetch boundary, after proxy
       // resolution, so lazy setup cannot consume part of the spacing interval.

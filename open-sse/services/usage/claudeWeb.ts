@@ -35,10 +35,21 @@ async function fetchClaudeWebUsagePayload(
   connection: Record<string, unknown>
 ): Promise<Record<string, unknown> | null> {
   const rawCookie =
-    readNestedString(connection, "cookie") ?? readNestedString(connection, "apiKey") ?? "";
-  if (!rawCookie) return null;
+    readNestedString(connection, "cookie") ??
+    readNestedString(connection, "accessToken") ??
+    readNestedString(connection, "apiKey") ??
+    "";
+  if (!rawCookie) {
+    console.warn(
+      "[CLAUDE_WEB_USAGE] No cookie/accessToken on connection; falling back to localTelemetry"
+    );
+    return null;
+  }
   const cookieHeader = normalizeSessionCookieHeader(rawCookie, CLAUDE_SESSION_COOKIE_NAME);
-  if (!cookieHeader) return null;
+  if (!cookieHeader) {
+    console.warn("[CLAUDE_WEB_USAGE] Normalized cookie is empty; falling back to localTelemetry");
+    return null;
+  }
 
   const deviceId = readNestedString(connection, "deviceId");
   const fp = claudeWebFingerprint();
@@ -72,12 +83,20 @@ async function fetchClaudeWebUsagePayload(
       `${CLAUDE_WEB_ORGS_URL}/${encodeURIComponent(orgId)}/usage`,
       { method: "GET", headers: baseHeaders }
     );
-    if (usageRes.status !== 200 || !usageRes.text) return null;
+    if (usageRes.status !== 200 || !usageRes.text) {
+      console.warn(
+        `[CLAUDE_WEB_USAGE] /usage returned status=${usageRes.status} for org=${orgId}; falling back to localTelemetry`
+      );
+      return null;
+    }
     const parsed: unknown = JSON.parse(usageRes.text);
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : null;
-  } catch {
+  } catch (err) {
+    console.warn(
+      `[CLAUDE_WEB_USAGE] Live /usage fetch error: ${err instanceof Error ? err.message : String(err)}`
+    );
     return null;
   }
 }
