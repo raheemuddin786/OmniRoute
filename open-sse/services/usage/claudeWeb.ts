@@ -11,32 +11,81 @@
  */
 
 import { getDbInstance } from "@/lib/db/core";
+import { normalizeSessionCookieHeader } from "@/lib/providers/webCookieAuth";
+import { claudeWebFingerprint } from "../../config/claudeWebFingerprint.ts";
+import { tlsFetchClaude } from "../claudeTlsClient.ts";
 import { DEFAULT_QUOTA_WINDOW_MS } from "../providerDefaultRateLimit.ts";
+import { normalizeClaudeUsageQuotas } from "./claudeQuota.ts";
+
+const CLAUDE_WEB_ORGS_URL = "https://claude.ai/api/organizations";
+const CLAUDE_SESSION_COOKIE_NAME = "sessionKey";
+
+function readNestedString(obj: Record<string, unknown>, key: string): string | undefined {
+  const direct = obj[key];
+  if (typeof direct === "string" && direct.trim()) return direct.trim();
+  const data = obj.providerSpecificData;
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    const nested = (data as Record<string, unknown>)[key];
+    if (typeof nested === "string" && nested.trim()) return nested.trim();
+  }
+  return undefined;
+}
+
+async function fetchClaudeWebUsagePayload(
+  connection: Record<string, unknown>
+): Promise<Record<string, unknown> | null> {
+  const rawCookie =
+    readNestedString(connection, "cookie") ?? readNestedString(connection, "apiKey") ?? "";
+  if (!rawCookie) return null;
+  const cookieHeader = normalizeSessionCookieHeader(rawCookie, CLAUDE_SESSION_COOKIE_NAME);
+  if (!cookieHeader) return null;
+
+  const deviceId = readNestedString(connection, "deviceId");
+  const fp = claudeWebFingerprint();
+  const baseHeaders: Record<string, string> = {
+    Accept: "application/json",
+    Origin: "https://claude.ai",
+    "User-Agent": fp.userAgent,
+    Cookie: cookieHeader,
+    "anthropic-client-platform": "web_claude_ai",
+    ...(deviceId ? { "anthropic-device-id": deviceId } : {}),
+  };
+
+  let orgId =
+    readNestedString(connection, "orgId") ?? readNestedString(connection, "organizationId");
+  try {
+    if (!orgId) {
+      const orgRes = await tlsFetchClaude(CLAUDE_WEB_ORGS_URL, {
+        method: "GET",
+        headers: baseHeaders,
+      });
+      if (orgRes.status !== 200 || !orgRes.text) return null;
+      const orgs: unknown = JSON.parse(orgRes.text);
+      if (Array.isArray(orgs) && orgs[0] && typeof orgs[0] === "object") {
+        const uuid = (orgs[0] as Record<string, unknown>).uuid;
+        if (typeof uuid === "string" && uuid.trim()) orgId = uuid.trim();
+      }
+    }
+    if (!orgId) return null;
+
+    const usageRes = await tlsFetchClaude(
+      `${CLAUDE_WEB_ORGS_URL}/${encodeURIComponent(orgId)}/usage`,
+      { method: "GET", headers: baseHeaders }
+    );
+    if (usageRes.status !== 200 || !usageRes.text) return null;
+    const parsed: unknown = JSON.parse(usageRes.text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface ClaudeWebUsageResult {
   plan: string;
-  quotas: {
-    rolling_5h_requests: {
-      used: number;
-      total: number;
-      remaining: number;
-      remainingPercentage: number;
-      resetAt: string | null;
-      unlimited: boolean;
-      fractionReported: boolean;
-      quotaSource: string;
-    };
-    rolling_5h_tokens: {
-      used: number;
-      total: number;
-      remaining: number;
-      remainingPercentage: number;
-      resetAt: string | null;
-      unlimited: boolean;
-      fractionReported: boolean;
-      quotaSource: string;
-    };
-  };
+  quotas: Record<string, unknown>;
+  modelQuotas?: Record<string, unknown>;
   message?: string | null;
 }
 
@@ -45,13 +94,32 @@ const CLAUDE_WEB_ESTIMATED_WINDOW_TOKENS = 200_000;
 
 export async function getClaudeWebUsage(
   connectionId: string | undefined,
-  _connection?: Record<string, unknown>
+  connection?: Record<string, unknown>
 ): Promise<ClaudeWebUsageResult | { message: string }> {
   if (!connectionId) {
     return { message: "Connection ID required to calculate Claude Web rolling quota" };
   }
 
   try {
+    if (connection) {
+      const livePayload = await fetchClaudeWebUsagePayload(connection);
+      if (livePayload) {
+        const normalized = normalizeClaudeUsageQuotas(livePayload);
+        if (Object.keys(normalized.quotas).length > 0) {
+          for (const entry of Object.values(normalized.quotas)) {
+            if (entry && typeof entry === "object") {
+              (entry as Record<string, unknown>).quotaSource = "claudeWebApi";
+            }
+          }
+          return {
+            plan: "Claude Web (Pro/Team)",
+            quotas: normalized.quotas,
+            modelQuotas: normalized.modelQuotas,
+          };
+        }
+      }
+    }
+
     const db = getDbInstance();
     const windowStartMs = Date.now() - DEFAULT_QUOTA_WINDOW_MS;
     const windowStartIso = new Date(windowStartMs).toISOString();
