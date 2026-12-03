@@ -153,15 +153,6 @@ function normalizeMessages(body: Record<string, unknown>): NormalizedMessage[] {
   return normalized;
 }
 
-function canonicalizeTranscript(messages: ReadonlyArray<NormalizedMessage>): string {
-  return messages
-    .map(
-      ({ role, content }) =>
-        `${role.length}:${role}${String.fromCharCode(30)}${content.length}:${content}`
-    )
-    .join(String.fromCharCode(31));
-}
-
 function makeAccountScope(input: PrepareClaudeWebTurnInput): string {
   const connectionId = input.credentials.connectionId?.trim();
   const credentialScope = connectionId
@@ -172,8 +163,17 @@ function makeAccountScope(input: PrepareClaudeWebTurnInput): string {
   );
 }
 
-function makeCacheKey(accountScope: string, messages: ReadonlyArray<NormalizedMessage>): string {
-  return hash(`${accountScope}${String.fromCharCode(32)}${canonicalizeTranscript(messages)}`);
+export function makeCacheKey(
+  accountScope: string,
+  messages: ReadonlyArray<NormalizedMessage>
+): string {
+  // Stabilize key generation: use account scope + hash of the FIRST user message only,
+  // preventing growing conversation history or intermittent tool fluctuations from breaking cache hits.
+  const firstUserMsg = messages.find((m) => m.role === "user");
+  const stableAnchor = firstUserMsg
+    ? `${firstUserMsg.content.length}:${firstUserMsg.content}`
+    : "empty";
+  return hash(`${accountScope}:${stableAnchor}`);
 }
 
 function lookupCache(key: string): CachedClaudeWebConversation | null {
