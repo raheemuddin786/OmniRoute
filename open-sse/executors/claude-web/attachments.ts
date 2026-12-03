@@ -27,9 +27,15 @@ export function sanitizeClaudeWebLocalImageMarkers(prompt: string): string {
 }
 
 function getAllowedLocalImageRoots(): string[] {
-  const roots = [os.tmpdir(), "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"];
+  const envRoots = process.env.OMNIROUTE_CLAUDE_WEB_ALLOWED_ROOTS
+    ? process.env.OMNIROUTE_CLAUDE_WEB_ALLOWED_ROOTS.split(path.delimiter)
+    : [];
+
+  const dynamicRoots = [os.tmpdir(), process.cwd(), ...envRoots];
+
   const resolved: string[] = [];
-  for (const root of roots) {
+  for (const root of dynamicRoots) {
+    if (!root || typeof root !== "string") continue;
     try {
       resolved.push(fs.realpathSync(root));
     } catch {
