@@ -585,11 +585,19 @@ export class ClaudeWebExecutor extends BaseExecutor {
         turn.payload.files as ClaudeWebImagePart[],
         async (uploadUrl, formData) => {
           uploadHeaders.cookie = cookieHeader;
-          const res = await tlsFetchClaude(uploadUrl, {
+          const tlsRes = await tlsFetchClaude(uploadUrl, {
             method: "POST",
             headers: uploadHeaders,
-            body: formData as unknown as BodyInit,
+            body: formData as unknown as string,
             signal,
+          });
+          const responseBody =
+            tlsRes.status === 204 || tlsRes.status === 304
+              ? null
+              : (tlsRes.body ?? tlsRes.text ?? "");
+          const res = new Response(responseBody, {
+            status: tlsRes.status,
+            headers: tlsRes.headers,
           });
           cookieHeader = mergeSetCookieHeader(cookieHeader, res);
           return res;
