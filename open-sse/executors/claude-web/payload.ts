@@ -278,18 +278,47 @@ function messageText(content: unknown): string {
   return content.map(contentPartText).filter(Boolean).join("\n");
 }
 
+const DEFAULT_MAX_CLAUDE_WEB_HISTORY_CHARS = 80_000;
+
+function getMaxClaudeWebHistoryChars(): number {
+  const raw = Number(process.env.OMNIROUTE_CLAUDE_WEB_MAX_HISTORY_CHARS);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_MAX_CLAUDE_WEB_HISTORY_CHARS;
+}
+
 function buildPromptFromMessages(messages: unknown[]): string {
-  const parts: string[] = [];
+  const maxChars = getMaxClaudeWebHistoryChars();
+  const entries: Array<{ role: string; text: string }> = [];
   for (const candidate of messages) {
     if (!isRecord(candidate)) continue;
     const role = candidate.role;
+    if (role !== "user" && role !== "tool") continue;
     const text = messageText(candidate.content);
-    if (!text) continue;
-    if (role === "user" || role === "tool") {
-      parts.push(text);
+    if (text) entries.push({ role, text });
+  }
+  if (entries.length <= 1) return entries[0]?.text ?? "";
+
+  let totalChars = entries.reduce((sum, e, idx) => sum + e.text.length + (idx > 0 ? 2 : 0), 0);
+  const keep = new Array<boolean>(entries.length).fill(true);
+
+  // Drop oldest tool-result noise first, preserving first and latest turns
+  for (let i = 1; i < entries.length - 1 && totalChars > maxChars; i++) {
+    if (entries[i].role === "tool") {
+      keep[i] = false;
+      totalChars -= entries[i].text.length + 2;
     }
   }
-  return parts.join("\n\n");
+  // If still over cap, drop oldest middle user turns
+  for (let i = 1; i < entries.length - 1 && totalChars > maxChars; i++) {
+    if (keep[i]) {
+      keep[i] = false;
+      totalChars -= entries[i].text.length + 2;
+    }
+  }
+
+  return entries
+    .filter((_, idx) => keep[idx])
+    .map((e) => e.text)
+    .join("\n\n");
 }
 
 function latestUserPrompt(messages: unknown[]): string {

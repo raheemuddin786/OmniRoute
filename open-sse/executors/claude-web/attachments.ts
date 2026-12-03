@@ -131,17 +131,26 @@ export function extractClaudeWebImages(messages: unknown[]): ClaudeWebImagePart[
     let url: string | null = null;
     let name = "";
 
-    if (part.type === "image_url" && isRecord(part.image_url) && typeof part.image_url.url === "string") {
+    if (
+      part.type === "image_url" &&
+      isRecord(part.image_url) &&
+      typeof part.image_url.url === "string"
+    ) {
       url = part.image_url.url;
     } else if (part.type === "input_image" && typeof part.image_url === "string") {
       url = part.image_url;
     } else if (part.type === "image" && isRecord(part.source) && part.source.type === "base64") {
-      const mediaType = typeof part.source.media_type === "string" ? part.source.media_type.toLowerCase() : "";
+      const mediaType =
+        typeof part.source.media_type === "string" ? part.source.media_type.toLowerCase() : "";
       const b64 = typeof part.source.data === "string" ? part.source.data : "";
       if (mediaType.startsWith("image/") && b64) {
         url = `data:${mediaType};base64,${b64}`;
       }
-    } else if (part.type === "file" && isRecord(part.file) && typeof part.file.file_data === "string") {
+    } else if (
+      part.type === "file" &&
+      isRecord(part.file) &&
+      typeof part.file.file_data === "string"
+    ) {
       url = part.file.file_data;
       if (typeof part.file.filename === "string") name = part.file.filename;
     }
@@ -161,15 +170,39 @@ export function extractClaudeWebImages(messages: unknown[]): ClaudeWebImagePart[
   return out;
 }
 
+import { createHash } from "node:crypto";
+
+const MAX_CLAUDE_WEB_IMAGES = 10;
+const MAX_CLAUDE_WEB_TOTAL_BYTES = 20 * 1024 * 1024;
+
 export async function uploadClaudeWebImages(
   organizationId: string,
   images: ClaudeWebImagePart[],
   uploadFn: (url: string, formData: FormData) => Promise<Response>
 ): Promise<string[]> {
   if (images.length === 0) return [];
+  if (images.length > MAX_CLAUDE_WEB_IMAGES) {
+    throw new Error(
+      `Claude Web image upload limit exceeded: ${images.length} images (max ${MAX_CLAUDE_WEB_IMAGES})`
+    );
+  }
+  const totalBytes = images.reduce((sum, img) => sum + (img.byte_size || img.data.length), 0);
+  if (totalBytes > MAX_CLAUDE_WEB_TOTAL_BYTES) {
+    throw new Error(
+      `Claude Web image upload size limit exceeded: ${totalBytes} bytes (max ${MAX_CLAUDE_WEB_TOTAL_BYTES})`
+    );
+  }
+
   const uploadUrl = `https://claude.ai/api/${encodeURIComponent(organizationId)}/upload`;
   const uuids: string[] = [];
+  const seenBySha = new Map<string, string>();
   for (const img of images) {
+    const sha = createHash("sha256").update(img.data).digest("hex");
+    const cachedUuid = seenBySha.get(sha);
+    if (cachedUuid) {
+      uuids.push(cachedUuid);
+      continue;
+    }
     const form = new FormData();
     const blob = new Blob([new Uint8Array(img.data)], { type: img.mime_type });
     form.append("file", blob, img.file_name);
@@ -181,6 +214,7 @@ export async function uploadClaudeWebImages(
     if (!json?.file_uuid) {
       throw new Error(`Claude Web image upload returned no file_uuid for ${img.file_name}`);
     }
+    seenBySha.set(sha, json.file_uuid);
     uuids.push(json.file_uuid);
   }
   return uuids;

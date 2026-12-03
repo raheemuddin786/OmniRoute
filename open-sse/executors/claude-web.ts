@@ -564,6 +564,7 @@ export class ClaudeWebExecutor extends BaseExecutor {
 
     const url = makeCompletionUrl(turn, organizationId);
     const headers = getBrowserHeaders(deviceId, turn.pageUrl, turn.payload.locale);
+    let uploadedFileUuids: string[] | null = null;
     if (
       Array.isArray(turn.payload.files) &&
       turn.payload.files.length > 0 &&
@@ -578,7 +579,7 @@ export class ClaudeWebExecutor extends BaseExecutor {
       delete uploadHeaders["content-type"];
       delete uploadHeaders["Content-Type"];
 
-      turn.payload.files = await uploadClaudeWebImages(
+      uploadedFileUuids = await uploadClaudeWebImages(
         organizationId,
         turn.payload.files as ClaudeWebImagePart[],
         async (uploadUrl, formData) => {
@@ -594,6 +595,9 @@ export class ClaudeWebExecutor extends BaseExecutor {
         }
       );
     }
+    const dispatchPayload = uploadedFileUuids
+      ? { ...turn.payload, files: uploadedFileUuids }
+      : turn.payload;
     const transportRequest: ClaudeWebTransportRequest = {
       scopeKey: turn.accountScope,
       organizationId,
@@ -603,7 +607,7 @@ export class ClaudeWebExecutor extends BaseExecutor {
       url,
       cookieString: cookieHeader,
       headers,
-      payload: turn.payload,
+      payload: dispatchPayload,
       locale: turn.payload.locale,
       timezone: turn.payload.timezone,
       signal,
