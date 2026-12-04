@@ -316,12 +316,16 @@ function resolveSessionDedupMarkers(
   messages: NormalizedMessage[],
   dedupMap: unknown
 ): NormalizedMessage[] {
-  if (!(dedupMap instanceof Map) || dedupMap.size === 0) return messages;
+  const map = dedupMap instanceof Map ? dedupMap : null;
   return messages.map((msg) => ({
     ...msg,
     content: msg.content.replace(DEDUP_REF_MARKER_RE, (full, sha: string) => {
-      const original = dedupMap.get(sha);
-      return typeof original === "string" ? original : full;
+      const original = map?.get(sha);
+      if (typeof original === "string") return original;
+      console.warn(
+        `[claude-web] Unresolved [dedup:ref sha=${sha}] marker (not found in sessionDedupMap)`
+      );
+      return full;
     }),
   }));
 }
