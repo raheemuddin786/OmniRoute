@@ -2645,6 +2645,10 @@ async function handleChatCoreInner({
     allowCompletedToolHandoffGrace: isCodexResponsesEcho,
   });
 
+  const sessionDedupMap =
+    (body as Record<string, unknown>).__sessionDedupMap__ instanceof Map
+      ? ((body as Record<string, unknown>).__sessionDedupMap__ as Map<string, string>)
+      : undefined;
   const dedupRequestBody = { ...translatedBody, model: `${provider}/${model}`, stream };
   const dedupEnabled = shouldDeduplicate(dedupRequestBody);
   // Namespaced by the calling API key AND the selected provider connection: dedup
@@ -2677,6 +2681,7 @@ async function handleChatCoreInner({
     credentials,
     dedupEnabled,
     dedupHash,
+    sessionDedupMap,
     effectiveModel,
     executor,
     extendedContext,

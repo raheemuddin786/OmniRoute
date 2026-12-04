@@ -452,7 +452,7 @@ export class ClaudeWebExecutor extends BaseExecutor {
     }
   }
 
-  async execute({ model, body, stream, credentials, signal, log }: ExecuteInput) {
+  async execute({ model, body, stream, credentials, signal, log, sessionDedupMap }: ExecuteInput) {
     const initialAuditBody = makeAuditBody(model, stream);
     const bodyObj =
       body && typeof body === "object" && !Array.isArray(body)
@@ -528,6 +528,7 @@ export class ClaudeWebExecutor extends BaseExecutor {
         credentials: credentials as ProviderCredentials,
         organizationId,
         normalizedCookie: cookieHeader,
+        sessionDedupMap,
       });
     } catch (error) {
       return makeExecutionResult(

@@ -71,6 +71,7 @@ export interface PrepareClaudeWebTurnInput {
   credentials: ProviderCredentials;
   organizationId: string;
   normalizedCookie: string;
+  sessionDedupMap?: Map<string, string>;
 }
 
 export interface PreparedClaudeWebTurn {
@@ -328,7 +329,10 @@ function resolveSessionDedupMarkers(
 function prepareTurnContext(input: PrepareClaudeWebTurnInput): PrepareTurnContext {
   const extension = readExtension(input.body);
   const rawMessages = normalizeMessages(input.body);
-  const messages = resolveSessionDedupMarkers(rawMessages, input.body.__sessionDedupMap__);
+  const messages = resolveSessionDedupMarkers(
+    rawMessages,
+    input.sessionDedupMap ?? input.body.__sessionDedupMap__
+  );
   return {
     extension,
     messages,
