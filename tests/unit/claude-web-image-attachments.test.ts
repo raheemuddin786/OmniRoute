@@ -10,6 +10,8 @@ import {
   uploadClaudeWebImages,
 } from "../../open-sse/executors/claude-web/attachments.ts";
 import { transformToClaude } from "../../open-sse/executors/claude-web/payload.ts";
+import { prepareClaudeWebTurn } from "../../open-sse/executors/claude-web/session.ts";
+import type { ClaudeWebImagePart } from "../../open-sse/executors/claude-web/attachments.ts";
 
 const TINY_PNG_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -205,4 +207,91 @@ test("extractClaudeWebImages: rejects unauthorized local paths outside allowed r
   ];
   const images = extractClaudeWebImages(messages);
   assert.equal(images.length, 0);
+});
+
+test("integration: full translated Desktop request through prepareClaudeWebTurn and uploadClaudeWebImages (new + continuation)", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omniroute-cw-int-"));
+  const imgPath = path.join(tmpDir, "test.png");
+  fs.writeFileSync(imgPath, Buffer.from(TINY_PNG_B64, "base64"));
+
+  try {
+    // 1. New conversation path
+    const newConvBody = {
+      model: "claude-sonnet-5-5",
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "read_file",
+            description: "Read a file",
+            parameters: { type: "object", properties: { path: { type: "string" } } },
+          },
+        },
+      ],
+      messages: [
+        { role: "system", content: "You are a helpful assistant." },
+        {
+          role: "user",
+          content: [{ type: "text", text: `Please inspect [Image: source: ${imgPath}]` }],
+        },
+      ],
+    };
+
+    const newTurn = prepareClaudeWebTurn({
+      body: newConvBody,
+      model: "claude-sonnet-5-5",
+      organizationId: "org-int-1",
+      normalizedCookie: "sessionKey=test-cookie",
+      credentials: {},
+    });
+
+    assert.ok(newTurn.payload.create_conversation_params);
+    assert.ok(newTurn.payload.prompt.includes("[Image]"));
+    assert.equal(newTurn.payload.prompt.includes(imgPath), false);
+    assert.equal(newTurn.payload.files.length, 1);
+
+    const capturedNewFiles: string[] = [];
+    const newUuids = await uploadClaudeWebImages(
+      "org-int-1",
+      newTurn.payload.files as ClaudeWebImagePart[],
+      async () => new Response(JSON.stringify({ file_uuid: "uuid-new-1" }), { status: 200 })
+    );
+    capturedNewFiles.push(...newUuids);
+    assert.deepEqual(capturedNewFiles, ["uuid-new-1"]);
+
+    // 2. Continuation turn path (prior assistant turn + current user turn with local image)
+    const contBody = {
+      model: "claude-sonnet-5-5",
+      messages: [
+        { role: "system", content: "You are a helpful assistant." },
+        { role: "user", content: "First question" },
+        { role: "assistant", content: "First answer" },
+        {
+          role: "user",
+          content: [{ type: "text", text: `Follow-up image: [Image: source: ${imgPath}]` }],
+        },
+      ],
+    };
+
+    const contTurn = prepareClaudeWebTurn({
+      body: contBody,
+      model: "claude-sonnet-5-5",
+      organizationId: "org-int-1",
+      normalizedCookie: "sessionKey=test-cookie",
+      credentials: {},
+    });
+
+    assert.ok(contTurn.payload.prompt.includes("[Image]"));
+    assert.equal(contTurn.payload.prompt.includes(imgPath), false);
+    assert.equal(contTurn.payload.files.length, 1);
+
+    const contUuids = await uploadClaudeWebImages(
+      "org-int-1",
+      contTurn.payload.files as ClaudeWebImagePart[],
+      async () => new Response(JSON.stringify({ file_uuid: "uuid-cont-1" }), { status: 200 })
+    );
+    assert.deepEqual(contUuids, ["uuid-cont-1"]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
