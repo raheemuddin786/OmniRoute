@@ -171,6 +171,22 @@ function partDataUrl(part: Record<string, unknown>): { url: string; name: string
     const url = part.image_url.url;
     return typeof url === "string" ? { url, name: "" } : null;
   }
+  if (part.type === "document" && isRecord(part.source)) {
+    const name = typeof part.title === "string" ? part.title : "";
+    if (part.source.type === "text" && typeof part.source.data === "string") {
+      const mediaType =
+        typeof part.source.media_type === "string" ? part.source.media_type : "text/plain";
+      return {
+        url: `data:${mediaType};base64,${Buffer.from(part.source.data, "utf8").toString("base64")}`,
+        name,
+      };
+    }
+    if (part.source.type === "base64" && typeof part.source.data === "string") {
+      const mediaType =
+        typeof part.source.media_type === "string" ? part.source.media_type : "text/plain";
+      return { url: `data:${mediaType};base64,${part.source.data}`, name };
+    }
+  }
   return null;
 }
 
@@ -219,11 +235,15 @@ const IMAGE_MIME_EXT: Record<string, string> = {
   "image/gif": "gif",
 };
 
-function decodeImageDataUrl(url: string): { mime: string; base64: string; data: Buffer } | null {
+function decodeBinaryDataUrl(
+  url: string,
+  allowNonImage = false
+): { mime: string; base64: string; data: Buffer } | null {
   const match = DATA_URL_RE.exec(url);
   if (!match) return null;
   const mime = match[1].toLowerCase();
-  if (!mime.startsWith("image/")) return null;
+  if (!allowNonImage && !mime.startsWith("image/")) return null;
+  if (allowNonImage && isTextMime(mime)) return null;
   if (!/;base64/i.test(match[2])) return null;
   try {
     const data = Buffer.from(match[3], "base64");
@@ -270,10 +290,23 @@ function extractImageFromPart(part: unknown, index: number, out: ClaudeWebImageP
   ) {
     url = part.file.file_data;
     if (typeof part.file.filename === "string") name = part.file.filename;
+  } else if (
+    part.type === "document" &&
+    isRecord(part.source) &&
+    part.source.type === "base64" &&
+    typeof part.source.data === "string"
+  ) {
+    const mediaType =
+      typeof part.source.media_type === "string"
+        ? part.source.media_type.toLowerCase()
+        : "application/pdf";
+    url = `data:${mediaType};base64,${part.source.data}`;
+    if (typeof part.title === "string") name = part.title;
   }
 
   if (!url) return;
-  const decoded = decodeImageDataUrl(url);
+  const allowNonImage = part.type === "file" || part.type === "document";
+  const decoded = decodeBinaryDataUrl(url, allowNonImage);
   if (!decoded) return;
   const ext = IMAGE_MIME_EXT[decoded.mime] || "bin";
   out.push({

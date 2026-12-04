@@ -309,11 +309,29 @@ interface PrepareTurnContext {
   assistantMessageUuid: string;
 }
 
+const DEDUP_REF_MARKER_RE = /\[dedup:ref sha=([a-f0-9]+)\]/gi;
+
+function resolveSessionDedupMarkers(
+  messages: NormalizedMessage[],
+  dedupMap: unknown
+): NormalizedMessage[] {
+  if (!(dedupMap instanceof Map) || dedupMap.size === 0) return messages;
+  return messages.map((msg) => ({
+    ...msg,
+    content: msg.content.replace(DEDUP_REF_MARKER_RE, (full, sha: string) => {
+      const original = dedupMap.get(sha);
+      return typeof original === "string" ? original : full;
+    }),
+  }));
+}
+
 function prepareTurnContext(input: PrepareClaudeWebTurnInput): PrepareTurnContext {
   const extension = readExtension(input.body);
+  const rawMessages = normalizeMessages(input.body);
+  const messages = resolveSessionDedupMarkers(rawMessages, input.body.__sessionDedupMap__);
   return {
     extension,
-    messages: normalizeMessages(input.body),
+    messages,
     accountScope: makeAccountScope(input),
     timezone: resolveTimezone(extension, input.credentials),
     locale: resolveLocale(extension, input.credentials),
