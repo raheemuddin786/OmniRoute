@@ -111,7 +111,6 @@ export function filterMemoriesByProject(
     const memRoot = typeof meta.workspaceRoot === "string" ? meta.workspaceRoot : null;
     if (projectId && memPid && memPid === projectId) return true;
     if (workspaceRoot && memRoot && memRoot === workspaceRoot) return true;
-    if (!memPid && !memRoot) return true;
     return false;
   });
 }
@@ -466,6 +465,8 @@ async function retrieveMemoriesInternal(
             try {
               const qres = await searchSemanticMemory(config.query, 100, {
                 apiKeyId,
+                projectId: normalizedConfig.projectId,
+                workspaceRoot: normalizedConfig.workspaceRoot,
               });
               if (qres.ok && qres.results && qres.results.length > 0) {
                 const hitIds = qres.results.map((r) => r.id);
@@ -600,6 +601,8 @@ async function retrieveMemoriesInternal(
             try {
               const qres = await searchSemanticMemory(config.query, 100, {
                 apiKeyId,
+                projectId: normalizedConfig.projectId,
+                workspaceRoot: normalizedConfig.workspaceRoot,
               });
               if (qres.ok && qres.results && qres.results.length > 0) {
                 const hitIds = qres.results.map((r) => r.id);

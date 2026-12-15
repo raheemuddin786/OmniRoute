@@ -372,10 +372,38 @@ export async function upsertSemanticMemoryPoint(input: {
   }
 }
 
+export function buildQdrantScopeFilter(scope?: {
+  apiKeyId?: string;
+  sessionId?: string | null;
+  projectId?: string | null;
+  workspaceRoot?: string | null;
+}): { must: Array<Record<string, unknown>> } {
+  return {
+    must: [
+      { key: "kind", match: { value: "omniroute_memory" } },
+      ...(scope?.apiKeyId ? [{ key: "apiKeyId", match: { value: scope.apiKeyId } }] : []),
+      ...(scope?.sessionId
+        ? [{ key: "sessionId", match: { value: String(scope.sessionId) } }]
+        : []),
+      ...(scope?.projectId
+        ? [{ key: "metadata.projectId", match: { value: scope.projectId } }]
+        : []),
+      ...(scope?.workspaceRoot
+        ? [{ key: "metadata.workspaceRoot", match: { value: scope.workspaceRoot } }]
+        : []),
+    ],
+  };
+}
+
 export async function searchSemanticMemory(
   query: string,
   topK = 5,
-  scope?: { apiKeyId?: string; sessionId?: string | null }
+  scope?: {
+    apiKeyId?: string;
+    sessionId?: string | null;
+    projectId?: string | null;
+    workspaceRoot?: string | null;
+  }
 ): Promise<{
   ok: boolean;
   latencyMs: number;
@@ -400,15 +428,7 @@ export async function searchSemanticMemory(
           vector: vectorName ? { name: vectorName, vector } : vector,
           limit: Math.max(1, Math.min(20, topK)),
           ...(searchParams ? { params: searchParams } : {}),
-          filter: {
-            must: [
-              { key: "kind", match: { value: "omniroute_memory" } },
-              ...(scope?.apiKeyId ? [{ key: "apiKeyId", match: { value: scope.apiKeyId } }] : []),
-              ...(scope?.sessionId
-                ? [{ key: "sessionId", match: { value: String(scope.sessionId) } }]
-                : []),
-            ],
-          },
+          filter: buildQdrantScopeFilter(scope),
           with_payload: true,
         }),
       }
