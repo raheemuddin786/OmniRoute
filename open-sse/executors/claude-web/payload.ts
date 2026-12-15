@@ -1,10 +1,60 @@
 // Pure Claude-web payload construction (types + transforms + default tools/style).
 // Extracted verbatim from claude-web.ts. No host state, no fetch/auth.
-import { extractClaudeWebAttachments } from "./attachments.ts";
+import {
+  extractClaudeWebAttachments,
+  extractClaudeWebImages,
+  sanitizeClaudeWebLocalImageMarkers,
+} from "./attachments.ts";
 import { randomUUID } from "crypto";
+import { claude_webProvider } from "../../config/providers/registry/claude/web/index.ts";
 
 // Default model when not specified
 export const DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-6";
+
+// Build SSOT catalog and alias lookup map directly from the provider registry definition
+export const CLAUDE_WEB_MODEL_MAP = new Map<string, string>();
+for (const entry of claude_webProvider.models || []) {
+  if (entry.id) {
+    CLAUDE_WEB_MODEL_MAP.set(entry.id.toLowerCase(), entry.id);
+    for (const effort of entry.supportedThinkingEfforts || []) {
+      CLAUDE_WEB_MODEL_MAP.set(`${entry.id.toLowerCase()}-${effort.toLowerCase()}`, entry.id);
+    }
+  }
+  for (const alias of entry.aliases || []) {
+    CLAUDE_WEB_MODEL_MAP.set(alias.toLowerCase(), entry.id);
+    for (const effort of entry.supportedThinkingEfforts || []) {
+      CLAUDE_WEB_MODEL_MAP.set(`${alias.toLowerCase()}-${effort.toLowerCase()}`, entry.id);
+    }
+  }
+}
+
+/**
+ * Normalizes an API-format, snapshot, or legacy model identifier to a model ID
+ * supported by Claude.ai's web catalog. Backed deterministically by the provider registry SSOT.
+ */
+export function normalizeClaudeWebModel(model: string | null | undefined): string {
+  if (!model || typeof model !== "string") {
+    return DEFAULT_CLAUDE_MODEL;
+  }
+  let trimmed = model.trim().toLowerCase();
+  if (trimmed.includes("/")) {
+    trimmed = trimmed.slice(trimmed.lastIndexOf("/") + 1);
+  }
+  const match = CLAUDE_WEB_MODEL_MAP.get(trimmed);
+  if (match) {
+    return match;
+  }
+  const lastDash = trimmed.lastIndexOf("-");
+  if (lastDash >= 0) {
+    const baseCandidate = trimmed.slice(0, lastDash);
+    const suffix = trimmed.slice(lastDash + 1);
+    if ((CLAUDE_WEB_REASONING_EFFORTS as readonly string[]).includes(suffix)) {
+      const baseMatch = CLAUDE_WEB_MODEL_MAP.get(baseCandidate);
+      if (baseMatch) return baseMatch;
+    }
+  }
+  return DEFAULT_CLAUDE_MODEL;
+}
 
 export type ClaudeWebOperation = "completion" | "retry_completion";
 
@@ -141,16 +191,21 @@ export function transformOpenAiTools(tools: unknown): ClaudeWebRequestPayload["t
 }
 
 /**
- * Get default personalized style
+ * Get default personalized style with optional system prompt injection
+ * System prompts are injected into the personalized style prompt field
+ * to avoid being treated as user content by Claude Web
  */
-export function getDefaultPersonalizedStyle(): ClaudeWebRequestPayload["personalized_styles"] {
+export function getDefaultPersonalizedStyle(
+  systemPrompt?: string
+): ClaudeWebRequestPayload["personalized_styles"] {
+  const basePrompt = systemPrompt ? `${systemPrompt}\n\nNormal` : "Normal\n";
   return [
     {
       type: "default",
       key: "Default",
       name: "Normal",
       nameKey: "normal_style_name",
-      prompt: "Normal\n",
+      prompt: basePrompt,
       summary: "Default responses from Claude",
       summaryKey: "normal_style_summary",
       isDefault: true,
@@ -209,7 +264,16 @@ export function resolveClaudeWebReasoningEffort(
 
 function contentPartText(part: unknown): string {
   if (!isRecord(part)) return "";
-  return typeof part.text === "string" ? part.text : "";
+  if (typeof part.text === "string") return part.text;
+  if (part.type === "image" || part.type === "image_url" || part.type === "input_image") {
+    return "[Image]";
+  }
+  if ("content" in part) {
+    const nested = messageText(part.content);
+    if (nested.trim()) return nested;
+    if (part.type === "tool_result") return "[Tool Result]";
+  }
+  return "";
 }
 
 function messageText(content: unknown): string {
@@ -218,18 +282,47 @@ function messageText(content: unknown): string {
   return content.map(contentPartText).filter(Boolean).join("\n");
 }
 
+const DEFAULT_MAX_CLAUDE_WEB_HISTORY_CHARS = 80_000;
+
+function getMaxClaudeWebHistoryChars(): number {
+  const raw = Number(process.env.OMNIROUTE_CLAUDE_WEB_MAX_HISTORY_CHARS);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_MAX_CLAUDE_WEB_HISTORY_CHARS;
+}
+
 function buildPromptFromMessages(messages: unknown[]): string {
-  const parts: string[] = [];
+  const maxChars = getMaxClaudeWebHistoryChars();
+  const entries: Array<{ role: string; text: string }> = [];
   for (const candidate of messages) {
     if (!isRecord(candidate)) continue;
     const role = candidate.role;
+    if (role !== "user" && role !== "tool") continue;
     const text = messageText(candidate.content);
-    if (!text) continue;
-    if (role === "user" || role === "tool") {
-      parts.push(text);
+    if (text) entries.push({ role, text });
+  }
+  if (entries.length <= 1) return entries[0]?.text ?? "";
+
+  let totalChars = entries.reduce((sum, e, idx) => sum + e.text.length + (idx > 0 ? 2 : 0), 0);
+  const keep = new Array<boolean>(entries.length).fill(true);
+
+  // Drop oldest tool-result noise first, preserving first and latest turns
+  for (let i = 1; i < entries.length - 1 && totalChars > maxChars; i++) {
+    if (entries[i].role === "tool") {
+      keep[i] = false;
+      totalChars -= entries[i].text.length + 2;
     }
   }
-  return parts.join("\n\n");
+  // If still over cap, drop oldest middle user turns
+  for (let i = 1; i < entries.length - 1 && totalChars > maxChars; i++) {
+    if (keep[i]) {
+      keep[i] = false;
+      totalChars -= entries[i].text.length + 2;
+    }
+  }
+
+  return entries
+    .filter((_, idx) => keep[idx])
+    .map((e) => e.text)
+    .join("\n\n");
 }
 
 function latestUserPrompt(messages: unknown[]): string {
@@ -280,6 +373,29 @@ function resolveClaudeWebThinkingMode(
   return { effort: "low", thinkingMode: "off" };
 }
 
+function extractSystemPrompt(messages: unknown[]): string | undefined {
+  if (!Array.isArray(messages)) return undefined;
+  const systemParts: string[] = [];
+  for (const candidate of messages) {
+    if (!isRecord(candidate)) continue;
+    if (candidate.role === "system") {
+      const text = messageText(candidate.content);
+      if (text) systemParts.push(text);
+    }
+  }
+  return systemParts.length > 0 ? systemParts.join("\n\n") : undefined;
+}
+
+function currentTurnMessages(messages: unknown[]): unknown[] {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (isRecord(m) && m.role === "assistant") {
+      return messages.slice(i + 1);
+    }
+  }
+  return messages;
+}
+
 function buildClaudeWebPayload(
   body: Record<string, unknown>,
   model: string,
@@ -287,11 +403,16 @@ function buildClaudeWebPayload(
   turn: ClaudeWebTurnFields
 ): ClaudeWebRequestPayload {
   const thinking = resolveClaudeWebThinkingMode(model, reasoningEffort);
+  const allMessages = Array.isArray(body.messages) ? body.messages : [];
+  const systemPrompt = extractSystemPrompt(allMessages);
+  // Continuing an existing claude.ai conversation already has prior turns'
+  // attachments and uploaded files on the server; only attach current-turn items.
+  const attachmentSource = turn.isNewConversation ? allMessages : currentTurnMessages(allMessages);
   return {
-    prompt: turn.prompt,
+    prompt: sanitizeClaudeWebLocalImageMarkers(turn.prompt),
     model,
     timezone: turn.timezone,
-    personalized_styles: getDefaultPersonalizedStyle(),
+    personalized_styles: getDefaultPersonalizedStyle(systemPrompt),
     locale: turn.locale,
     tools: transformOpenAiTools(body.tools),
     turn_message_uuids: {
@@ -299,9 +420,9 @@ function buildClaudeWebPayload(
       assistant_message_uuid: turn.assistantMessageUuid,
     },
     ...(turn.parentMessageUuid ? { parent_message_uuid: turn.parentMessageUuid } : {}),
-    attachments: extractClaudeWebAttachments(Array.isArray(body.messages) ? body.messages : []),
+    attachments: extractClaudeWebAttachments(attachmentSource),
     effort: thinking.effort,
-    files: [],
+    files: extractClaudeWebImages(attachmentSource),
     sync_sources: [],
     rendering_mode: "messages",
     thinking_mode: thinking.thinkingMode,
@@ -321,8 +442,18 @@ export function transformToClaude(
   turn?: ClaudeWebTurnFields
 ): ClaudeWebRequestPayload {
   const messages = Array.isArray(body.messages) ? body.messages : [];
-  const reasoningEffort = resolveClaudeWebReasoningEffort(body);
-  const resolvedModel = model || DEFAULT_CLAUDE_MODEL;
+  let reasoningEffort = resolveClaudeWebReasoningEffort(body);
+  if (!reasoningEffort && typeof model === "string") {
+    const trimmed = model.trim().toLowerCase();
+    const lastDash = trimmed.lastIndexOf("-");
+    if (lastDash >= 0) {
+      const suffix = trimmed.slice(lastDash + 1);
+      if ((CLAUDE_WEB_REASONING_EFFORTS as readonly string[]).includes(suffix)) {
+        reasoningEffort = suffix as (typeof CLAUDE_WEB_REASONING_EFFORTS)[number];
+      }
+    }
+  }
+  const resolvedModel = normalizeClaudeWebModel(model);
   const prompt = turn?.prompt ?? (buildPromptFromMessages(messages) || latestUserPrompt(messages));
   const resolvedTurn = turn ?? defaultTurn(prompt);
 

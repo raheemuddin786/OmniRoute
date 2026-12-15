@@ -9,15 +9,18 @@
 import { normalizeSessionCookieHeader } from "@/lib/providers/webCookieAuth";
 
 import { claudeWebFingerprint } from "../config/claudeWebFingerprint.ts";
-import { FETCH_TIMEOUT_MS } from "../config/constants.ts";
+import { FETCH_TIMEOUT_MS, CLAUDE_WEB_MIN_REQUEST_INTERVAL_MS } from "../config/constants.ts";
 import { tlsFetchClaude } from "../services/claudeTlsClient.ts";
 import { buildErrorBody, sanitizeErrorMessage } from "../utils/error.ts";
+import { parseDetailedRetryHintFromJsonBody } from "../services/retryAfterJson.ts";
+import { isSubscriptionQuotaText } from "../services/quotaTextCooldowns.ts";
+import { looksLikeQuotaExhausted } from "../../src/shared/utils/classify429";
 import { currentAppliedProxySink } from "../utils/proxyFetch.ts";
+import { acquire, buildAccountSemaphoreKey } from "../services/accountSemaphore.ts";
 import {
   BaseExecutor,
   mergeAbortSignals,
   type ExecuteInput,
-  type ExecutorLog,
   type ProviderCredentials,
 } from "./base.ts";
 import {
@@ -27,6 +30,7 @@ import {
   type ClaudeWebTransportResult,
 } from "./claude-web/browserTransport.ts";
 import type { ClaudeWebRequestPayload } from "./claude-web/payload.ts";
+import { uploadClaudeWebImages, type ClaudeWebImagePart } from "./claude-web/attachments.ts";
 import {
   commitClaudeWebTurn,
   invalidateClaudeWebTurn,
@@ -35,14 +39,23 @@ import {
 } from "./claude-web/session.ts";
 import { createClaudeWebResponse } from "./claude-web/stream.ts";
 import { isClaudeWebChallenge, sendClaudeWebDirect } from "./claude-web/transport.ts";
+import { wrapReadableStreamWithFinalize } from "../handlers/chatCore/streamFinalize.ts";
 
 const CLAUDE_WEB_API_BASE = "https://claude.ai/api";
+const CLAUDE_WEB_ORIGIN = new URL(CLAUDE_WEB_API_BASE).origin;
 const CLAUDE_WEB_ORGS_URL = `${CLAUDE_WEB_API_BASE}/organizations`;
 const CLAUDE_SESSION_COOKIE_NAME = "sessionKey";
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
 const MAX_FORWARDED_RETRY_AFTER_SECONDS = 24 * 60 * 60;
 const HTTP_DATE_PATTERN =
   /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+
+// Per-account last request completion timestamp to enforce minimal interval spacing
+const lastAccountRequestTime = new Map<string, number>();
+
+export function __resetClaudeWebAccountPacingForTesting(): void {
+  lastAccountRequestTime.clear();
+}
 
 type SendClaudeWebTransport = (
   request: ClaudeWebTransportRequest
@@ -141,11 +154,29 @@ async function verifyCookieValidity(
   }
 }
 
+interface CachedOrgId {
+  organizationId: string;
+  expiresAt: number;
+}
+const organizationIdCache = new Map<string, CachedOrgId>();
+const ORG_ID_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours for stable authenticated sessions
+const MAX_ORG_ID_CACHE_ENTRIES = 500;
+
+export function __clearClaudeWebOrgCacheForTesting(): void {
+  organizationIdCache.clear();
+}
+
 async function getOrganizationId(
   cookieHeader: string,
   deviceId: string | undefined,
   signal?: AbortSignal | null
 ): Promise<OrganizationResolution> {
+  const cacheKey = cookieHeader.trim();
+  const cached = organizationIdCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { organizationId: cached.organizationId, failure: null };
+  }
+
   try {
     const response = await tlsFetchClaude(CLAUDE_WEB_ORGS_URL, {
       method: "GET",
@@ -156,6 +187,7 @@ async function getOrganizationId(
     const sink = currentAppliedProxySink();
     if (sink && response.status >= 400) sink.upstreamStatus = response.status;
     if (response.status === 401) {
+      organizationIdCache.delete(cacheKey);
       return { organizationId: null, failure: "authentication" };
     }
     if (response.status === 403) {
@@ -170,6 +202,7 @@ async function getOrganizationId(
       ) {
         return { organizationId: null, failure: "challenge" };
       }
+      organizationIdCache.delete(cacheKey);
       return { organizationId: null, failure: "authentication" };
     }
     if (response.status !== 200) {
@@ -185,9 +218,18 @@ async function getOrganizationId(
     }
     const record = organization as Record<string, unknown>;
     const identifier = record.uuid ?? record.id;
-    return typeof identifier === "string" && identifier.trim()
-      ? { organizationId: identifier.trim(), failure: null }
-      : { organizationId: null, failure: "unavailable" };
+    if (typeof identifier === "string" && identifier.trim()) {
+      const orgId = identifier.trim();
+      if (organizationIdCache.size >= MAX_ORG_ID_CACHE_ENTRIES) {
+        organizationIdCache.clear();
+      }
+      organizationIdCache.set(cacheKey, {
+        organizationId: orgId,
+        expiresAt: Date.now() + ORG_ID_CACHE_TTL_MS,
+      });
+      return { organizationId: orgId, failure: null };
+    }
+    return { organizationId: null, failure: "unavailable" };
   } catch {
     return { organizationId: null, failure: "unavailable" };
   }
@@ -339,18 +381,44 @@ async function errorResponseForTransport(
     invalidateClaudeWebTurn(turn, "conversation");
     return makeErrorResponse(401, "Session expired or invalid");
   }
-  if (result.status === 429) {
-    const extraHeaders: Record<string, string> = {};
-    const upstreamRetryAfter = normalizeForwardedRetryAfter(result.headers.get("retry-after"));
-    if (upstreamRetryAfter) {
-      extraHeaders["Retry-After"] = upstreamRetryAfter;
-    }
-    return makeErrorResponse(429, "Rate limited by Claude Web API", { extraHeaders });
-  }
   if (isClaudeWebChallenge({ ...result, bodyText })) {
     return makeErrorResponse(403, "Claude Web returned a Cloudflare browser challenge", {
       type: "cloudflare_challenge",
       code: "cf_mitigated_challenge",
+    });
+  }
+  if (result.status === 429) {
+    const extraHeaders: Record<string, string> = {};
+    let upstreamRetryAfter = normalizeForwardedRetryAfter(result.headers.get("retry-after"));
+    if (!upstreamRetryAfter && bodyText) {
+      const hint = parseDetailedRetryHintFromJsonBody(
+        bodyText,
+        MAX_FORWARDED_RETRY_AFTER_SECONDS * 1000
+      );
+      if (hint && hint.retryAfterMs > 0) {
+        upstreamRetryAfter = String(Math.max(1, Math.ceil(hint.retryAfterMs / 1000)));
+      }
+    }
+    if (upstreamRetryAfter) {
+      extraHeaders["Retry-After"] = upstreamRetryAfter;
+    }
+    // Determine failure kind for lockout classification
+    let failureKind: "rate_limit" | "quota_exhausted" | "transient" = "rate_limit";
+    if (bodyText) {
+      const lower = String(bodyText).toLowerCase();
+      if (looksLikeQuotaExhausted(bodyText) || isSubscriptionQuotaText(lower, "claude-web")) {
+        failureKind = "quota_exhausted";
+      }
+    }
+    const failureKindKey =
+      failureKind === "quota_exhausted"
+        ? "quotaExhausted"
+        : failureKind === "rate_limit"
+          ? "rateLimitExceeded"
+          : "transient";
+    return makeErrorResponse(429, "Rate limited by Claude Web API", {
+      extraHeaders,
+      retryHint: { kind: failureKindKey },
     });
   }
   return makeErrorResponse(
@@ -384,7 +452,7 @@ export class ClaudeWebExecutor extends BaseExecutor {
     }
   }
 
-  async execute({ model, body, stream, credentials, signal, log }: ExecuteInput) {
+  async execute({ model, body, stream, credentials, signal, log, sessionDedupMap }: ExecuteInput) {
     const initialAuditBody = makeAuditBody(model, stream);
     const bodyObj =
       body && typeof body === "object" && !Array.isArray(body)
@@ -460,6 +528,7 @@ export class ClaudeWebExecutor extends BaseExecutor {
         credentials: credentials as ProviderCredentials,
         organizationId,
         normalizedCookie: cookieHeader,
+        sessionDedupMap,
       });
     } catch (error) {
       return makeExecutionResult(
@@ -468,8 +537,84 @@ export class ClaudeWebExecutor extends BaseExecutor {
       );
     }
 
+    function mergeSetCookieHeader(existingCookie: string, response: Response): string {
+      const getSetCookie = (response.headers as unknown as { getSetCookie?: () => string[] })
+        .getSetCookie;
+      const rawCookies =
+        typeof getSetCookie === "function"
+          ? getSetCookie.call(response.headers)
+          : response.headers.get("set-cookie")
+            ? [response.headers.get("set-cookie") as string]
+            : [];
+      if (rawCookies.length === 0) return existingCookie;
+
+      const jar = new Map<string, string>();
+      for (const pair of existingCookie.split(";")) {
+        const trimmed = pair.trim();
+        const eq = trimmed.indexOf("=");
+        if (eq > 0) jar.set(trimmed.slice(0, eq).trim(), trimmed.slice(eq + 1).trim());
+      }
+      for (const raw of rawCookies) {
+        const firstPart = raw.split(";")[0]?.trim() ?? "";
+        const eq = firstPart.indexOf("=");
+        if (eq > 0) jar.set(firstPart.slice(0, eq).trim(), firstPart.slice(eq + 1).trim());
+      }
+      return Array.from(jar.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join("; ");
+    }
+
     const url = makeCompletionUrl(turn, organizationId);
     const headers = getBrowserHeaders(deviceId, turn.pageUrl, turn.payload.locale);
+    let uploadedFileUuids: string[] | null = null;
+    if (
+      Array.isArray(turn.payload.files) &&
+      turn.payload.files.length > 0 &&
+      typeof turn.payload.files[0] === "object"
+    ) {
+      const uploadHeaders: Record<string, string> = {
+        ...headers,
+        cookie: cookieHeader,
+        origin: CLAUDE_WEB_ORIGIN,
+        referer: turn.pageUrl,
+      };
+      delete uploadHeaders["content-type"];
+      delete uploadHeaders["Content-Type"];
+
+      uploadedFileUuids = await uploadClaudeWebImages(
+        organizationId,
+        turn.payload.files as ClaudeWebImagePart[],
+        async (uploadUrl, formData) => {
+          const serializedReq = new Request(uploadUrl, { method: "POST", body: formData });
+          const contentType = serializedReq.headers.get("content-type");
+          const rawBody = Buffer.from(await serializedReq.arrayBuffer());
+          const reqHeaders: Record<string, string> = {
+            ...uploadHeaders,
+            cookie: cookieHeader,
+            ...(contentType ? { "content-type": contentType } : {}),
+          };
+          const tlsRes = await tlsFetchClaude(uploadUrl, {
+            method: "POST",
+            headers: reqHeaders,
+            body: rawBody as unknown as string,
+            signal,
+          });
+          const responseBody =
+            tlsRes.status === 204 || tlsRes.status === 304
+              ? null
+              : (tlsRes.body ?? tlsRes.text ?? "");
+          const res = new Response(responseBody, {
+            status: tlsRes.status,
+            headers: tlsRes.headers,
+          });
+          cookieHeader = mergeSetCookieHeader(cookieHeader, res);
+          return res;
+        }
+      );
+    }
+    const dispatchPayload = uploadedFileUuids
+      ? { ...turn.payload, files: uploadedFileUuids }
+      : turn.payload;
     const transportRequest: ClaudeWebTransportRequest = {
       scopeKey: turn.accountScope,
       organizationId,
@@ -479,7 +624,7 @@ export class ClaudeWebExecutor extends BaseExecutor {
       url,
       cookieString: cookieHeader,
       headers,
-      payload: turn.payload,
+      payload: dispatchPayload,
       locale: turn.payload.locale,
       timezone: turn.payload.timezone,
       signal,
@@ -488,7 +633,40 @@ export class ClaudeWebExecutor extends BaseExecutor {
     const auditUrl = makeAuditUrl(turn);
     const auditHeaders = makeAuditHeaders();
 
+    // Per-account serialization: acquire semaphore keyed on accountScope before dispatching.
+    // Default to 30s to fail fast and prevent thread hanging when accounts are rate limited or challenged.
+    const semaphoreKey = buildAccountSemaphoreKey({
+      provider: "claude-web",
+      accountKey: turn.accountScope,
+    });
+    let releaseSemaphore: (() => void) | null = null;
+    const envSemaphoreTimeout = Number(process.env.OMNIROUTE_CLAUDE_WEB_SEMAPHORE_TIMEOUT_MS);
+    const SEMAPHORE_TIMEOUT_MS =
+      Number.isFinite(envSemaphoreTimeout) && envSemaphoreTimeout > 0
+        ? envSemaphoreTimeout
+        : 30_000;
+
     try {
+      releaseSemaphore = await acquire(semaphoreKey, {
+        maxConcurrency: 1,
+        timeoutMs: SEMAPHORE_TIMEOUT_MS,
+        signal,
+        // Unbounded queue (maxQueueSize <= 0) per chatCore default; failFast = false to wait.
+        maxQueueSize: 0,
+        failFast: false,
+      });
+
+      // Enforce minimal request interval (spacing) per account to avoid burst 429s from Claude
+      if (CLAUDE_WEB_MIN_REQUEST_INTERVAL_MS > 0) {
+        const lastTime = lastAccountRequestTime.get(turn.accountScope) ?? 0;
+        const elapsed = Date.now() - lastTime;
+        if (elapsed < CLAUDE_WEB_MIN_REQUEST_INTERVAL_MS) {
+          const waitMs = CLAUDE_WEB_MIN_REQUEST_INTERVAL_MS - elapsed;
+          if (signal?.aborted) throw new Error("Request aborted");
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
+        }
+      }
+
       let transportResult: ClaudeWebTransportResult;
       if (forceBrowserTransport()) {
         transportResult = await this.sendBrowser(transportRequest);
@@ -501,6 +679,8 @@ export class ClaudeWebExecutor extends BaseExecutor {
       }
 
       if (transportResult.status < 200 || transportResult.status >= 300) {
+        releaseSemaphore();
+        releaseSemaphore = null;
         return makeExecutionResult(
           await errorResponseForTransport(transportResult, turn),
           auditBody,
@@ -510,6 +690,8 @@ export class ClaudeWebExecutor extends BaseExecutor {
       }
       if (!transportResult.body) {
         invalidateClaudeWebTurn(turn);
+        releaseSemaphore();
+        releaseSemaphore = null;
         return makeExecutionResult(
           makeErrorResponse(502, "Claude Web returned no response body"),
           auditBody,
@@ -518,6 +700,17 @@ export class ClaudeWebExecutor extends BaseExecutor {
         );
       }
 
+      const minimalResponse =
+        Boolean(
+          credentials?.providerSpecificData &&
+          typeof credentials.providerSpecificData === "object" &&
+          (credentials.providerSpecificData as Record<string, unknown>).minimalResponse === true
+        ) ||
+        process.env.OMNIROUTE_CLAUDE_WEB_MINIMAL_RESPONSE === "1" ||
+        process.env.OMNIROUTE_CLAUDE_WEB_MINIMAL_RESPONSE === "true";
+
+      // Create the response; for streaming, wrap the body so the semaphore releases
+      // only after the stream is fully consumed/cancelled/errored.
       const response = await createClaudeWebResponse(transportResult.body, {
         model,
         stream,
@@ -525,11 +718,46 @@ export class ClaudeWebExecutor extends BaseExecutor {
         onComplete: ({ assistantText }) => commitClaudeWebTurn(turn, assistantText),
         onFailure: () => invalidateClaudeWebTurn(turn),
         log,
+        minimalResponse,
       });
+
+      // If streaming, the response body is a ReadableStream. Wrap it with finalize
+      // to release the semaphore when the downstream consumer finishes or aborts.
+      if (
+        stream &&
+        response.body &&
+        typeof response.body === "object" &&
+        "getReader" in response.body
+      ) {
+        const streamBody = response.body as ReadableStream<Uint8Array>;
+        const wrappedBody = wrapReadableStreamWithFinalize(streamBody, () => {
+          lastAccountRequestTime.set(turn.accountScope, Date.now());
+          if (releaseSemaphore) {
+            releaseSemaphore();
+            releaseSemaphore = null;
+          }
+        });
+        // Return a new Response with the wrapped body to preserve headers/status
+        const wrappedResponse = new Response(wrappedBody, {
+          status: response.status,
+          headers: response.headers,
+        });
+        return makeExecutionResult(wrappedResponse, auditBody, auditUrl, auditHeaders);
+      }
+
+      // Non-streaming (buffered): release immediately since the full response is ready.
+      lastAccountRequestTime.set(turn.accountScope, Date.now());
+      releaseSemaphore();
+      releaseSemaphore = null;
       return makeExecutionResult(response, auditBody, auditUrl, auditHeaders);
-    } catch {
+    } catch (error) {
+      lastAccountRequestTime.set(turn.accountScope, Date.now());
       invalidateClaudeWebTurn(turn);
-      log?.error?.("CLAUDE-WEB", "Transport failed");
+      if (releaseSemaphore) {
+        releaseSemaphore();
+        releaseSemaphore = null;
+      }
+      log?.error?.("CLAUDE-WEB", "Transport failed", { error: String(error) });
       return makeExecutionResult(
         makeErrorResponse(502, "Claude Web connection failed"),
         auditBody,
