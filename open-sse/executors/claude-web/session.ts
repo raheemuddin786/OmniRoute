@@ -8,6 +8,11 @@ import {
   type ClaudeWebRequestPayload,
   type ClaudeWebTurnFields,
 } from "./payload.ts";
+import {
+  DEFAULT_MIN_BLOCK_CHARS,
+  findSuffixBlocks,
+  hashBlock,
+} from "../../services/compression/engines/session-dedup/index.ts";
 
 const CLAUDE_WEB_SESSION_TTL_MS = 30 * 60 * 1000;
 const CLAUDE_WEB_SESSION_MAX = 5000;
@@ -312,22 +317,40 @@ interface PrepareTurnContext {
 
 const DEDUP_REF_MARKER_RE = /\[dedup:ref sha=([a-f0-9]+)\]/gi;
 
-function resolveSessionDedupMarkers(
+function indexMessageSuffixBlocks(content: string, index: Map<string, string>): void {
+  const candidates = findSuffixBlocks(content.split("\n"), DEFAULT_MIN_BLOCK_CHARS);
+  for (const { block } of candidates) {
+    const sha = hashBlock(block);
+    if (!index.has(sha)) {
+      index.set(sha, block);
+    }
+  }
+}
+
+export function resolveSessionDedupMarkers(
   messages: NormalizedMessage[],
   dedupMap: unknown
 ): NormalizedMessage[] {
+  if (!messages.some((msg) => msg.content.includes("[dedup:ref"))) {
+    return messages;
+  }
   const map = dedupMap instanceof Map ? dedupMap : null;
-  return messages.map((msg) => ({
-    ...msg,
-    content: msg.content.replace(DEDUP_REF_MARKER_RE, (full, sha: string) => {
-      const original = map?.get(sha);
+  const historyIndex = new Map<string, string>();
+  return messages.map((msg) => {
+    const resolvedContent = msg.content.replace(DEDUP_REF_MARKER_RE, (full, sha: string) => {
+      const original = map?.get(sha) ?? historyIndex.get(sha);
       if (typeof original === "string") return original;
       console.warn(
         `[claude-web] Unresolved [dedup:ref sha=${sha}] marker (not found in sessionDedupMap)`
       );
       return full;
-    }),
-  }));
+    });
+    indexMessageSuffixBlocks(resolvedContent, historyIndex);
+    return {
+      ...msg,
+      content: resolvedContent,
+    };
+  });
 }
 
 function prepareTurnContext(input: PrepareClaudeWebTurnInput): PrepareTurnContext {
