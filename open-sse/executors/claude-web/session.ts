@@ -8,6 +8,11 @@ import {
   type ClaudeWebRequestPayload,
   type ClaudeWebTurnFields,
 } from "./payload.ts";
+import {
+  DEFAULT_MIN_BLOCK_CHARS,
+  findSuffixBlocks,
+  hashBlock,
+} from "../../services/compression/engines/session-dedup/index.ts";
 
 const CLAUDE_WEB_SESSION_TTL_MS = 30 * 60 * 1000;
 const CLAUDE_WEB_SESSION_MAX = 5000;
@@ -71,6 +76,7 @@ export interface PrepareClaudeWebTurnInput {
   credentials: ProviderCredentials;
   organizationId: string;
   normalizedCookie: string;
+  sessionDedupMap?: Map<string, string>;
 }
 
 export interface PreparedClaudeWebTurn {
@@ -103,7 +109,14 @@ function normalizeContent(content: unknown): string {
     if (content && typeof content === "object") {
       const record = content as Record<string, unknown>;
       if (typeof record.text === "string") return record.text;
-      if ("content" in record) return normalizeContent(record.content);
+      if (record.type === "image" || record.type === "image_url" || record.type === "input_image") {
+        return "[Image]";
+      }
+      if ("content" in record) {
+        const nested = normalizeContent(record.content);
+        if (nested.trim()) return nested;
+        if (record.type === "tool_result") return "[Tool Result]";
+      }
     }
     return "";
   }
@@ -114,7 +127,14 @@ function normalizeContent(content: unknown): string {
       if (!part || typeof part !== "object" || Array.isArray(part)) return "";
       const record = part as Record<string, unknown>;
       if (typeof record.text === "string") return record.text;
-      if ("content" in record) return normalizeContent(record.content);
+      if (record.type === "image" || record.type === "image_url" || record.type === "input_image") {
+        return "[Image]";
+      }
+      if ("content" in record) {
+        const nested = normalizeContent(record.content);
+        if (nested.trim()) return nested;
+        if (record.type === "tool_result") return "[Tool Result]";
+      }
       return "";
     })
     .filter(Boolean)
@@ -128,21 +148,15 @@ function normalizeMessages(body: Record<string, unknown>): NormalizedMessage[] {
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
     const message = candidate as Record<string, unknown>;
     if (typeof message.role !== "string" || !message.role.trim()) continue;
+    const role = message.role.trim().toLowerCase();
+    // Skip system messages - they are handled via personalized_styles in payload
+    if (role === "system") continue;
     normalized.push({
-      role: message.role.trim().toLowerCase(),
+      role,
       content: normalizeContent(message.content),
     });
   }
   return normalized;
-}
-
-function canonicalizeTranscript(messages: ReadonlyArray<NormalizedMessage>): string {
-  return messages
-    .map(
-      ({ role, content }) =>
-        `${role.length}:${role}${String.fromCharCode(30)}${content.length}:${content}`
-    )
-    .join(String.fromCharCode(31));
 }
 
 function makeAccountScope(input: PrepareClaudeWebTurnInput): string {
@@ -155,8 +169,17 @@ function makeAccountScope(input: PrepareClaudeWebTurnInput): string {
   );
 }
 
-function makeCacheKey(accountScope: string, messages: ReadonlyArray<NormalizedMessage>): string {
-  return hash(`${accountScope}${String.fromCharCode(32)}${canonicalizeTranscript(messages)}`);
+export function makeCacheKey(
+  accountScope: string,
+  messages: ReadonlyArray<NormalizedMessage>
+): string {
+  // Stabilize key generation: use account scope + hash of the FIRST user message only,
+  // preventing growing conversation history or intermittent tool fluctuations from breaking cache hits.
+  const firstUserMsg = messages.find((m) => m.role === "user");
+  const stableAnchor = firstUserMsg
+    ? `${firstUserMsg.content.length}:${firstUserMsg.content}`
+    : "empty";
+  return hash(`${accountScope}:${stableAnchor}`);
 }
 
 function lookupCache(key: string): CachedClaudeWebConversation | null {
@@ -199,11 +222,37 @@ function escapeXml(value: string): string {
     .replaceAll("'", "&apos;");
 }
 
+const MAX_RECOVERY_PROMPT_CHARS = 100_000;
+
 function buildRecoveryPrompt(messages: ReadonlyArray<NormalizedMessage>): string {
-  const blocks = messages.map(
+  // Enforce a rolling window / character cap (~100k chars max) so huge multi-turn histories
+  // don't get refused by Claude.ai frontend limits.
+  const rawBlocks = messages.map(
     ({ role, content }) => `<message role="${escapeXml(role)}">\n${escapeXml(content)}\n</message>`
   );
-  return `${RECOVERY_PROMPT_HEADER}\n\n${blocks.join("\n\n")}`;
+
+  const selectedBlocks: string[] = [];
+  let currentLength = RECOVERY_PROMPT_HEADER.length + 2;
+
+  // Work backwards from latest message to preserve recent conversation turns
+  for (let i = rawBlocks.length - 1; i >= 0; i--) {
+    const block = rawBlocks[i];
+    if (selectedBlocks.length > 0 && currentLength + block.length + 2 > MAX_RECOVERY_PROMPT_CHARS) {
+      break;
+    }
+    selectedBlocks.unshift(block);
+    currentLength += block.length + 2;
+  }
+
+  // If even the latest single message exceeds the cap, truncate it cleanly
+  if (selectedBlocks.length === 1 && selectedBlocks[0].length > MAX_RECOVERY_PROMPT_CHARS) {
+    const lastMsg = messages[messages.length - 1];
+    const maxContentChars = MAX_RECOVERY_PROMPT_CHARS - 500;
+    const truncatedContent = lastMsg.content.slice(-maxContentChars);
+    selectedBlocks[0] = `<message role="${escapeXml(lastMsg.role)}">\n[...earlier content omitted...]\n${escapeXml(truncatedContent)}\n</message>`;
+  }
+
+  return `${RECOVERY_PROMPT_HEADER}\n\n${selectedBlocks.join("\n\n")}`;
 }
 
 function readExtension(body: Record<string, unknown>): ClaudeWebExtension {
@@ -242,6 +291,10 @@ function latestUserIndex(messages: ReadonlyArray<NormalizedMessage>): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     if (messages[index].role === "user") return index;
   }
+  // Fallback: accept tool or non-assistant messages if no explicit user role is found
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role !== "assistant" && messages[index].content.trim()) return index;
+  }
   return -1;
 }
 
@@ -262,11 +315,54 @@ interface PrepareTurnContext {
   assistantMessageUuid: string;
 }
 
+const DEDUP_REF_MARKER_RE = /\[dedup:ref sha=([a-f0-9]+)\]/gi;
+
+function indexMessageSuffixBlocks(content: string, index: Map<string, string>): void {
+  const candidates = findSuffixBlocks(content.split("\n"), DEFAULT_MIN_BLOCK_CHARS);
+  for (const { block } of candidates) {
+    const sha = hashBlock(block);
+    if (!index.has(sha)) {
+      index.set(sha, block);
+    }
+  }
+}
+
+export function resolveSessionDedupMarkers(
+  messages: NormalizedMessage[],
+  dedupMap: unknown
+): NormalizedMessage[] {
+  if (!messages.some((msg) => msg.content.includes("[dedup:ref"))) {
+    return messages;
+  }
+  const map = dedupMap instanceof Map ? dedupMap : null;
+  const historyIndex = new Map<string, string>();
+  return messages.map((msg) => {
+    const resolvedContent = msg.content.replace(DEDUP_REF_MARKER_RE, (full, sha: string) => {
+      const original = map?.get(sha) ?? historyIndex.get(sha);
+      if (typeof original === "string") return original;
+      console.warn(
+        `[claude-web] Unresolved [dedup:ref sha=${sha}] marker (not found in sessionDedupMap)`
+      );
+      return full;
+    });
+    indexMessageSuffixBlocks(resolvedContent, historyIndex);
+    return {
+      ...msg,
+      content: resolvedContent,
+    };
+  });
+}
+
 function prepareTurnContext(input: PrepareClaudeWebTurnInput): PrepareTurnContext {
   const extension = readExtension(input.body);
+  const rawMessages = normalizeMessages(input.body);
+  const messages = resolveSessionDedupMarkers(
+    rawMessages,
+    input.sessionDedupMap ?? input.body.__sessionDedupMap__
+  );
   return {
     extension,
-    messages: normalizeMessages(input.body),
+    messages,
     accountScope: makeAccountScope(input),
     timezone: resolveTimezone(extension, input.credentials),
     locale: resolveLocale(extension, input.credentials),
@@ -333,8 +429,24 @@ function resolveCompletionConversation(
   context: PrepareTurnContext,
   userIndex: number
 ): CompletionConversationState {
-  const lookupKey = makeCacheKey(context.accountScope, context.messages.slice(0, userIndex));
-  const cached = lookupCache(lookupKey);
+  const prefix = context.messages.slice(0, userIndex);
+  let lookupKey = makeCacheKey(context.accountScope, prefix);
+  let cached = lookupCache(lookupKey);
+  if (!cached) {
+    // Tool-use turns place role:"tool" messages between the last assistant message
+    // and the next user message; match against the prefix ending at that assistant turn.
+    for (let i = prefix.length - 1; i >= 0; i -= 1) {
+      if (prefix[i].role === "assistant") {
+        const assistantPrefixKey = makeCacheKey(context.accountScope, prefix.slice(0, i + 1));
+        const assistantCached = lookupCache(assistantPrefixKey);
+        if (assistantCached) {
+          lookupKey = assistantPrefixKey;
+          cached = assistantCached;
+        }
+        break;
+      }
+    }
+  }
   const cacheMatchesExplicitConversation =
     !context.explicitConversationId || cached?.conversationId === context.explicitConversationId;
   const cachedParent = cacheMatchesExplicitConversation ? cached?.parentMessageUuid : undefined;
@@ -451,6 +563,13 @@ export function invalidateClaudeWebTurn(
 }
 
 export function __resetClaudeWebSessionForTesting(): void {
+  conversationCache.clear();
+}
+
+/**
+ * Resets all cached Claude Web state across session conversation tracking.
+ */
+export function resetClaudeWebCaches(): void {
   conversationCache.clear();
 }
 

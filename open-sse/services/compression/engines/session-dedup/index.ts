@@ -46,7 +46,7 @@ import type { CompressionResult } from "../../types.ts";
 
 const ENGINE_ID = "session-dedup";
 /** Minimum block character count to be a dedup candidate. */
-const DEFAULT_MIN_BLOCK_CHARS = 80;
+export const DEFAULT_MIN_BLOCK_CHARS = 80;
 /** Minimum number of lines a block must span to be a dedup candidate. */
 const MIN_BLOCK_LINES = 3;
 /**
@@ -66,7 +66,7 @@ const MAX_TOTAL_BLOCK_BYTES = 8 * 1024 * 1024;
 
 // ─── hash helper (SHA-256 prefix, collision-resistant) ───────────────────────
 
-function hashBlock(text: string): string {
+export function hashBlock(text: string): string {
   // 24 hex / 96 bits — collision-resistant (a 32-bit djb2 could collide and make a
   // dedup marker reference the WRONG block). Pass 2 additionally verifies block
   // equality before substituting, so a collision can never cause corruption.
@@ -84,7 +84,7 @@ function hashBlock(text: string): string {
  * Only emits blocks that meet minBlockChars AND have at least MIN_BLOCK_LINES lines.
  * Uses a seen-set to deduplicate identical suffix blocks.
  */
-function findSuffixBlocks(
+export function findSuffixBlocks(
   lines: string[],
   minBlockChars: number
 ): Array<{ block: string; startLine: number }> {
@@ -153,7 +153,8 @@ function replaceLiteralOccurrencesAfterFirst(
 
 function dedupeWithinMessage(
   text: string,
-  minBlockChars: number
+  minBlockChars: number,
+  dedupMap: Map<string, string>
 ): { deduped: string; changed: boolean } {
   const lines = text.split("\n");
   const blocks = findSuffixBlocks(lines, minBlockChars);
@@ -185,6 +186,7 @@ function dedupeWithinMessage(
 
     const sha = hashBlock(block);
     const marker = `[dedup:ref sha=${sha}]`;
+    dedupMap.set(sha, block);
     // Replace ALL occurrences except the first (keep the original once).
     result = replaceLiteralOccurrencesAfterFirst(result, block, marker);
     changed = true;
@@ -204,22 +206,24 @@ function dedupMessageTexts(
 ): {
   deduped: Map<number, string>;
   dedupCount: number;
+  dedupMap: Map<string, string>;
 } {
   const deduped = new Map<number, string>();
+  const dedupMap = new Map<string, string>();
   let dedupCount = 0;
 
   // Single-message case: apply intra-message dedup.
   if (msgTexts.length === 1) {
     const { text, msgIdx, messageIndex } = msgTexts[0];
     if (messageIndex >= currentTurnStart) {
-      return { deduped, dedupCount };
+      return { deduped, dedupCount, dedupMap };
     }
-    const { deduped: dedupedText, changed } = dedupeWithinMessage(text, minBlockChars);
+    const { deduped: dedupedText, changed } = dedupeWithinMessage(text, minBlockChars, dedupMap);
     if (changed) {
       deduped.set(msgIdx, dedupedText);
       dedupCount++;
     }
-    return { deduped, dedupCount };
+    return { deduped, dedupCount, dedupMap };
   }
 
   // Multi-message case: apply cross-turn dedup.
@@ -274,6 +278,7 @@ function dedupMessageTexts(
       const idx = result.indexOf(block);
       if (idx !== -1) {
         const marker = `[dedup:ref sha=${sha}]`;
+        dedupMap.set(sha, block);
         result = result.slice(0, idx) + marker + result.slice(idx + block.length);
         changed = true;
         replaced.add(block);
@@ -288,7 +293,7 @@ function dedupMessageTexts(
     }
   }
 
-  return { deduped, dedupCount };
+  return { deduped, dedupCount, dedupMap };
 }
 
 // ─── message array processing ─────────────────────────────────────────────────
@@ -404,14 +409,14 @@ function processMessages(
   messages: MessageLike[],
   minBlockChars: number,
   currentTurnStart: number
-): { messages: MessageLike[]; dedupCount: number } {
+): { messages: MessageLike[]; dedupCount: number; dedupMap: Map<string, string> } {
   // Collect (msgIdx, text) for non-system messages, including Anthropic tool_result text.
   // For multipart, index each text-bearing slot separately.
   const msgTexts: Array<{ msgIdx: number; messageIndex: number; text: string }> = [];
 
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
-    if (msg.role === "system") continue;
+    if (msg.role === "system" || msg.role === "assistant") continue;
     const slots = collectTextSlots(msg);
     for (let s = 0; s < slots.length; s++) {
       // Composite key: i * 100000 + s + 1 (stride leaves room for 100k slots).
@@ -420,13 +425,17 @@ function processMessages(
   }
 
   if (msgTexts.length === 0) {
-    return { messages, dedupCount: 0 };
+    return { messages, dedupCount: 0, dedupMap: new Map() };
   }
 
-  const { deduped, dedupCount } = dedupMessageTexts(msgTexts, minBlockChars, currentTurnStart);
+  const { deduped, dedupCount, dedupMap } = dedupMessageTexts(
+    msgTexts,
+    minBlockChars,
+    currentTurnStart
+  );
 
   if (dedupCount === 0) {
-    return { messages, dedupCount: 0 };
+    return { messages, dedupCount: 0, dedupMap };
   }
 
   const result = messages.map((msg, i) => {
@@ -435,7 +444,7 @@ function processMessages(
     return applyTextSlots(msg, i * 100000, deduped);
   });
 
-  return { messages: result, dedupCount };
+  return { messages: result, dedupCount, dedupMap };
 }
 
 // ─── schema & validation ──────────────────────────────────────────────────────
@@ -535,11 +544,11 @@ export const sessionDedupEngine: CompressionEngine = {
     const currentTurnStart = calculateCurrentTurnStart(messages as MessageLike[]);
 
     const start = performance.now();
-    const { messages: exactMessages, dedupCount } = processMessages(
-      messages as MessageLike[],
-      minBlockChars,
-      currentTurnStart
-    );
+    const {
+      messages: exactMessages,
+      dedupCount,
+      dedupMap,
+    } = processMessages(messages as MessageLike[], minBlockChars, currentTurnStart);
 
     const { messages: finalMessages, fuzzyCount } = runFuzzyPass(
       exactMessages,
@@ -554,7 +563,20 @@ export const sessionDedupEngine: CompressionEngine = {
       return { body, compressed: false, stats: null };
     }
 
-    const newBody: Record<string, unknown> = { ...body, messages: finalMessages };
+    const existingMap = body.__sessionDedupMap__ instanceof Map ? body.__sessionDedupMap__ : null;
+    const mergedDedupMap = existingMap ? new Map([...existingMap, ...dedupMap]) : dedupMap;
+    const newBody: Record<string, unknown> = {
+      ...body,
+      messages: finalMessages,
+    };
+    if (mergedDedupMap.size > 0) {
+      Object.defineProperty(newBody, "__sessionDedupMap__", {
+        value: mergedDedupMap,
+        enumerable: false,
+        configurable: true,
+        writable: true,
+      });
+    }
     const durationMs = Math.round(performance.now() - start);
     const techniques = ["session-dedup"];
     if (fuzzyCount > 0) techniques.push("fuzzy-dedup");
