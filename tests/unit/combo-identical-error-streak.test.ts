@@ -95,3 +95,27 @@ test("a custom streak length is honored", () => {
   assert.equal(hasIdenticalModelErrorStreak(errors, 2), true);
   assert.equal(hasIdenticalModelErrorStreak(errors, 3), false);
 });
+
+test("false when status is 402 (payment/credits required) even if kind is model", () => {
+  const errors = Array.from({ length: IDENTICAL_MODEL_ERROR_STREAK }, () =>
+    entry({
+      kind: "model",
+      status: 402,
+      error: "Add credits to continue, or switch to a free model",
+    })
+  );
+  assert.equal(hasIdenticalModelErrorStreak(errors), false);
+});
+
+test("false when status is 500, 502, 503, 504, 401, or 403", () => {
+  for (const status of [500, 502, 503, 504, 401, 403]) {
+    const errors = Array.from({ length: IDENTICAL_MODEL_ERROR_STREAK }, () =>
+      entry({ kind: "model", status, error: "error message" })
+    );
+    assert.equal(
+      hasIdenticalModelErrorStreak(errors),
+      false,
+      `status ${status} must not be treated as malformed request shape`
+    );
+  }
+});

@@ -158,6 +158,7 @@ export type ExecuteProviderRequestDeps = {
     | undefined;
   dedupEnabled: boolean;
   dedupHash: string | null;
+  sessionDedupMap?: Map<string, string>;
   effectiveModel: string;
   executor: Pick<BaseExecutor, "execute">;
   extendedContext?: boolean;
@@ -246,6 +247,7 @@ export async function executeProviderRequest(
     credentials,
     dedupEnabled,
     dedupHash,
+    sessionDedupMap,
     executor,
     extendedContext,
     getExecutionCredentials,
@@ -529,6 +531,7 @@ export async function executeProviderRequest(
                           credentials,
                           execCreds
                         ),
+                        sessionDedupMap,
                         onCredentialsRefreshed: fencedCredentialsRefreshed,
                         skipUpstreamRetry,
                         nonReplayableRequest,

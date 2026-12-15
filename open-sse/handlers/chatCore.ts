@@ -3,9 +3,8 @@ import type {
   HttpAttemptRejectionSlot,
 } from "../utils/providerHttpAttempts.ts";
 import { finalizeTranslatedRequest } from "./chatCore/translatedRequestFinalize.ts";
-import { isPassiveCodex, adoptPassiveCodex } from "../services/tokenRefresh/passiveCodex.ts";
+import { isPassiveCodex } from "../services/tokenRefresh/passiveCodex.ts";
 import { isAntigravityRequestRefusal } from "../services/antigravity429Guard.ts";
-import { enforceResponsesToolHistory } from "../translator/helpers/responsesToolHistory.ts";
 import {
   injectMemoryAndSkills,
   mergeInjectedFallbackOwnerNames,
@@ -58,11 +57,7 @@ import { runStreamingTail } from "./chatCore/streamingTail.ts";
 import { sanitizeChatRequestBody } from "./chatCore/sanitization.ts";
 import { isReasoningContinuationIncompatible } from "./chatCore/reasoningInputGate.ts";
 
-import {
-  getHeaderValueCaseInsensitive,
-  resolveCompressionHeader,
-  resolveNoLogEnabled,
-} from "./chatCore/headers.ts";
+import { getHeaderValueCaseInsensitive, resolveCompressionHeader } from "./chatCore/headers.ts";
 
 import {
   isCodexOriginatedHeaders,
@@ -77,6 +72,10 @@ import {
 } from "./chatCore/providerRequestRegistration.ts";
 import { collectPreConversionClientToolNames } from "./chatCore/clientToolNames.ts";
 export { clearCombosCache, clearUpstreamProxyConfigCache } from "./chatCore/comboContextCache.ts";
+
+// Combo limits cache — 10s TTL matches getCombosCached()
+const _comboLimitsCache = new Map<string, { limit: number; ts: number }>();
+const COMBO_LIMITS_TTL = 10_000;
 import { resolveAccountSemaphoreKey } from "./chatCore/executorHelpers.ts";
 import {
   shouldUseNativeCodexPassthrough,
@@ -189,7 +188,6 @@ import {
 } from "@/shared/utils/featureFlags.ts";
 import { resolveNoAuthEchoModel } from "./chatCore/noAuthEchoModel.ts";
 import { toPositiveInteger } from "../services/reasoningTokenBuffer.ts";
-import { buildReasoningCacheScope } from "../services/reasoningCache.ts";
 import {
   buildErrorBody,
   createErrorResult,
@@ -239,7 +237,6 @@ import { getKimiTemporaryRateLimitResetAt } from "./chatCore/kimiQuotaRecovery.t
 import {
   getCallLogPipelineCaptureStreamChunks,
   getCallLogPipelineMaxSizeBytes,
-  resolveCallLogPipelineEnabled,
 } from "@/lib/logEnv";
 import { logAuditEvent } from "@/lib/compliance";
 import { emit } from "@/lib/events/eventBus";
@@ -359,7 +356,6 @@ import {
 } from "../services/accountFallback.ts";
 import { resolveRetryAfterHeaderMaxMs } from "../services/upstreamRetryAfter.ts";
 import { saveIdempotencyWithConfiguredWindow } from "@/lib/idempotencyLayer";
-import { hasMintedPiiTokens } from "../utils/piiTokenVault.ts";
 
 import { computeRequestHash, shouldDeduplicate } from "../services/requestDedup.ts";
 import {
@@ -393,21 +389,6 @@ import { generateRequestId } from "@/shared/utils/requestId";
 import { isLocalStreamLifecycleError } from "@/shared/utils/circuitBreaker";
 import { shouldIsolateProbeFailures } from "@/shared/utils/probeOrigin";
 import { writeTerminalStatus } from "@/shared/utils/terminalStatus";
-import {
-  captureCodexConnectionFence,
-  captureCodexConnectionOwnerFence,
-  adoptCodexConnectionFence,
-  runWithCodexConnectionFence,
-  bindCodexResponseFence,
-  getCodexOperationFence,
-  isCodexConnectionFenceCurrent,
-  StaleCodexOperationError,
-  type CodexConnectionFence,
-} from "../services/codexAccount/fences.ts";
-import {
-  adoptCommittedCodexRefresh,
-  persistCodexRefresh,
-} from "../services/codexAccount/refreshPersistence.ts";
 import { handleToolCallExecution } from "@/lib/skills/interception";
 import { buildClaudeCodeBridgeBody } from "./chatCore/claudeCodeBridgeBody.ts";
 import { setGeminiThoughtSignatureMode } from "../services/geminiThoughtSignatureStore.ts";
@@ -456,32 +437,9 @@ function checkDirectChatPressure() {
 // extractSystemRoleMessages extracted to chatCore/claudeSystemRole.ts (#3501); re-exported above so
 // existing importers (e.g. tests/unit/system-role-extraction.test.ts) keep resolving it from here.
 export async function handleChatCore(args: Parameters<typeof handleChatCoreInner>[0]) {
-  // One immutable owner snapshot for this invocation, including delayed stream callbacks.
-  let fence: CodexConnectionFence | null = null;
-  try {
-    if (args.modelInfo?.provider === "codex") {
-      if (isPassiveCodex("codex")) {
-        const credentials = args.credentials ?? {};
-        fence = captureCodexConnectionOwnerFence(credentials, args.connectionId);
-        const adopted = await adoptPassiveCodex(credentials);
-        fence = adoptCodexConnectionFence(fence, credentials, adopted, args.connectionId);
-        if (args.credentials) Object.assign(args.credentials, adopted);
-      } else {
-        fence = captureCodexConnectionFence(args.credentials ?? {}, args.connectionId);
-      }
-    }
-  } catch (error) {
-    if (error instanceof StaleCodexOperationError)
-      return createErrorResult(409, error.message, null, error.code);
-    throw error;
-  }
-  return runWithCodexConnectionFence(fence, async () => {
-    const result = await withResilienceActionsContext([args], (forwarded) =>
-      handleChatCoreInner(forwarded)
-    );
-    if (result?.response) bindCodexResponseFence(result.response, fence);
-    return result;
-  });
+  // one implicit resilience store per attempt (combo legs each run
+  // handleChatCore, so each leg gets its own isolated store).
+  return withResilienceActionsContext([args], (forwarded) => handleChatCoreInner(forwarded));
 }
 
 // Index of the first message whose content[] holds a null entry, or -1. The translators read
@@ -656,7 +614,6 @@ async function handleChatCoreInner({
   videoBridgeLog = undefined,
   checkVisionUrls = false,
   fallbackAttempts = undefined,
-  requestUpstreamStartTimeoutMs = undefined,
   forcedConnectionId = null, // #14116: caller's pinned/requested connection, vs credentials.connectionId below
   allowedConnections = null, // routing allowlist; in-request account rotation must stay inside it
   previousResponseResumed = undefined, // rehydrated-continuation flag from chat.ts; noted below, no semantics.
@@ -686,10 +643,6 @@ async function handleChatCoreInner({
   // (chatCore/memoryExtraction.ts::runMemoryExtractionGate).
   const videoBridgeObserved: boolean =
     (videoBridgeLog as VideoBridgeLogParam | undefined)?.observed === true;
-  // Reversible PII vault: tokens minted for this request resolve only inside it, so memory and
-  // the idempotency / semantic cache writes are skipped. Read here, while the request scope is
-  // live; the streaming tail runs after it.
-  const piiTokensMinted = hasMintedPiiTokens();
   // resume flag from chat.ts, noted under the attempt store opened above.
   notePreviousResponseResumed(previousResponseResumed);
   const resilienceSettings = resolveResilienceSettings(cachedSettings);
@@ -817,7 +770,6 @@ async function handleChatCoreInner({
         latencyMs: Date.now() - startTime,
         endpoint: endpointPath,
         cpaAuthIndex: readCpaAuthIndex(providerResponse),
-        agentContext,
         aggregate: aggregate ?? undefined,
       })
     ).catch(() => {});
@@ -1168,6 +1120,7 @@ async function handleChatCoreInner({
       `Converted ${webFetchFallbackPlan.convertedToolCount} web_fetch tool(s) to OmniRoute fallback for ${provider}`
     );
   }
+  const noLogEnabled = apiKeyInfo?.noLog === true;
   // Consolidate settings reads — fetch once, reuse throughout the request
   const settings = cachedSettings ?? (await getCachedSettings());
   const geminiPromptCacheMode = normalizeGeminiPromptCacheMode(settings.geminiPromptCacheMode);
@@ -1209,9 +1162,11 @@ async function handleChatCoreInner({
   // Auto-echo the listing-valid form for bare requests to noAuth catalog
   // providers so clients validating response.model against /v1/models don't warn.
   echoModel = resolveNoAuthEchoModel(requestedModel, provider) ?? echoModel;
-  // Same resolver as isDetailedLoggingEnabled(): ENABLE_REQUEST_LOGS first, then
-  // the stored value parsed the way the dashboard parses it (#17998).
-  const detailedLoggingEnabled = !noLogEnabled && resolveCallLogPipelineEnabled(settings);
+  const detailedLoggingEnabled =
+    !noLogEnabled &&
+    (settings.call_log_pipeline_enabled === true ||
+      settings.call_log_pipeline_enabled === "1" ||
+      settings.call_log_pipeline_enabled === "true");
   const capturePipelineStreamChunks =
     detailedLoggingEnabled && getCallLogPipelineCaptureStreamChunks();
   const skillRequestId = generateRequestId();
@@ -1238,14 +1193,9 @@ async function handleChatCoreInner({
         )) || null;
   const pipelineSessionId = explicitSessionIdHeader || skillRequestId;
   const reasoningReplaySessionKey = sessionAffinityKey || explicitSessionIdHeader;
-  // One upstream Antigravity session per conversation (prompt-cache scope); the
-  // non-streaming server-tool follow-up leg must reuse it, or it falls back to the
-  // account-wide session and evicts parallel conversations' caches.
-  const antigravitySessionKey = conversationId || sessionAffinityKey || null;
-  const reasoningCacheScope = buildReasoningCacheScope(
-    apiKeyInfo?.id,
-    reasoningReplaySessionKey ? String(reasoningReplaySessionKey) : null
-  );
+  const reasoningCacheScope = reasoningReplaySessionKey
+    ? `api-key:${String(apiKeyInfo?.id ?? "local")}\x1f${String(reasoningReplaySessionKey)}`
+    : null;
   // Normalized OpenAI transcript the reasoning replay pass digested for a
   // Responses-API target (reported by translateRequest). A Responses body has
   // `input`, not `messages`, so the replay-cache write side would otherwise digest
@@ -1369,6 +1319,50 @@ async function handleChatCoreInner({
     delete b.disable_stream;
     delete b.disable_streaming;
     delete b.streaming;
+
+    // Guard: If messages exceed 120 turns, compact to last 100 turns at a
+    // tool-pair-safe boundary so tool_use/tool_result alternation is never
+    // severed (Anthropic 400 / OpenAI tool-call contract violation).
+    if (Array.isArray(b.messages) && b.messages.length > 120) {
+      const msgs = b.messages as Array<Record<string, unknown>>;
+      // Walk forward up to 20 positions from (length - 100) to find a clean
+      // user-turn boundary where the preceding assistant turn has no pending
+      // tool_use blocks left unmatched in the user turn that follows.
+      const TARGET_TAIL = 100;
+      let cutIdx = msgs.length - TARGET_TAIL;
+      for (let i = cutIdx; i < Math.min(cutIdx + 20, msgs.length - 1); i++) {
+        const msg = msgs[i];
+        const prev = msgs[i - 1];
+        if (
+          msg.role === "user" &&
+          prev?.role === "assistant" &&
+          (() => {
+            const assistantContent = Array.isArray(prev.content)
+              ? (prev.content as Array<Record<string, unknown>>)
+              : [];
+            const userContent = Array.isArray(msg.content)
+              ? (msg.content as Array<Record<string, unknown>>)
+              : [];
+            const pendingToolUseIds = assistantContent
+              .filter((b) => b.type === "tool_use" && typeof b.id === "string")
+              .map((b) => b.id as string);
+            const resolvedToolResultIds = userContent
+              .filter(
+                (b) =>
+                  b.type === "tool_result" && typeof b.tool_use_id === "string"
+              )
+              .map((b) => b.tool_use_id as string);
+            return pendingToolUseIds.every((id) =>
+              resolvedToolResultIds.includes(id)
+            );
+          })()
+        ) {
+          cutIdx = i;
+          break;
+        }
+      }
+      b.messages = [msgs[0], ...msgs.slice(cutIdx)];
+    }
   }
 
   // Codex /responses/compact is JSON-only: Codex CLI does not send stream=false,
@@ -1539,6 +1533,25 @@ async function handleChatCoreInner({
     body: body as Record<string, unknown>,
   });
   const connectionCacheOverride = resolveConnectionCacheOverride(credentials?.providerSpecificData);
+
+  // Resolve originating workspace/project context for project-isolated memory
+  let memoryProjectContext: { projectId?: string | null; workspaceRoot?: string | null } | undefined;
+  try {
+    const { resolveWorkspaceLinker } = await import("@/lib/usage/workspaceLinker");
+    const linked = resolveWorkspaceLinker({
+      headers: clientRawRequest?.headers ?? null,
+      body: body as Record<string, unknown>,
+      sessionTag: conversationId || explicitSessionIdHeader || null,
+    });
+    if (linked.projectId || linked.workspaceRoot) {
+      memoryProjectContext = {
+        projectId: linked.projectId,
+        workspaceRoot: linked.workspaceRoot,
+      };
+    }
+  } catch {
+    // Best-effort workspace resolution
+  }
   const injectionResult = await injectMemoryAndSkills({
     body,
     memoryOwnerId,
@@ -1549,6 +1562,7 @@ async function handleChatCoreInner({
     sourceFormat,
     targetFormat,
     backgroundReason,
+    projectContext: memoryProjectContext,
     log,
   });
   body = injectionResult.body;
@@ -2263,63 +2277,72 @@ async function handleChatCoreInner({
       );
     }
     if (isCombo && comboName && !isVirtualAutoCombo) {
-      log?.info?.("CONTEXT", `Attempting to resolve combo limits for comboName=${comboName}`);
-      try {
-        const { getComboByName } = await import("@/lib/db/combos");
-        const { resolveComboTargets } = await import("../services/combo.ts");
-        let comboConfig = await getComboByName(comboName);
-        if (!comboConfig && comboName.startsWith("combo/")) {
-          comboConfig = await getComboByName(comboName.substring(6));
-        }
-        let comboTargetLimits: number[] = [];
-        if (comboConfig) {
-          const allCombosData = await getCombosCached();
-          const targets = resolveComboTargets(
-            comboConfig as unknown as { name: string; models: unknown[] },
-            allCombosData as unknown as { name: string; models: unknown[] }[]
-          );
-          // Fall back to ResolvedComboTarget.provider when modelStr lacks a
-          // provider/ prefix — parseModel alone returns provider:null (#8716).
-          comboTargetLimits = targets
-            .map((t: { modelStr?: string; provider?: string }) =>
-              getComboTargetTokenLimit({ modelStr: t.modelStr, provider: t.provider })
-            )
-            .filter(
-              (limit): limit is number =>
-                typeof limit === "number" && Number.isFinite(limit) && limit > 0
+      // Check cache first
+      const now = Date.now();
+      const cached = _comboLimitsCache.get(comboName);
+      if (cached && now - cached.ts < COMBO_LIMITS_TTL) {
+        contextLimit = cached.limit;
+        log?.debug?.("CONTEXT", `Combo context limit (cached): ${contextLimit} for ${comboName}`);
+      } else {
+        log?.info?.("CONTEXT", `Attempting to resolve combo limits for comboName=${comboName}`);
+        try {
+          const { getComboByName } = await import("@/lib/db/combos");
+          const { resolveComboTargets } = await import("../services/combo.ts");
+          let comboConfig = await getComboByName(comboName);
+          if (!comboConfig && comboName.startsWith("combo/")) {
+            comboConfig = await getComboByName(comboName.substring(6));
+          }
+          let comboTargetLimits: number[] = [];
+          if (comboConfig) {
+            const allCombosData = await getCombosCached();
+            const targets = resolveComboTargets(
+              comboConfig as unknown as { name: string; models: unknown[] },
+              allCombosData as unknown as { name: string; models: unknown[] }[]
             );
+            // Fall back to ResolvedComboTarget.provider when modelStr lacks a
+            // provider/ prefix — parseModel alone returns provider:null (#8716).
+            comboTargetLimits = targets
+              .map((t: { modelStr?: string; provider?: string }) =>
+                getComboTargetTokenLimit({ modelStr: t.modelStr, provider: t.provider })
+              )
+              .filter(
+                (limit): limit is number =>
+                  typeof limit === "number" && Number.isFinite(limit) && limit > 0
+              );
+          }
+          // chatCore executes per concrete target (handleSingleModel resolves
+          // provider/effectiveModel before delegating). Compress against THIS
+          // target's window; min(...allTargets) is only a defensive fallback —
+          // the old unconditional min compressed a 1M-target request at the
+          // smallest sibling's window ("agent keeps forgetting things").
+          // An explicit `context_length` on the combo record (Agent Features →
+          // Context length) is an operator declaration and outranks the inferred
+          // per-target window — see resolveComboContextLimit().
+          const rawComboContextLength = (comboConfig as { context_length?: unknown } | null)
+            ?.context_length;
+          const comboContextLength =
+            typeof rawComboContextLength === "number" &&
+            Number.isFinite(rawComboContextLength) &&
+            rawComboContextLength > 0
+              ? rawComboContextLength
+              : null;
+          const resolved = resolveComboContextLimit({
+            provider,
+            model: effectiveModel,
+            comboTargetLimits,
+            comboContextLength,
+          });
+          contextLimit = resolved.limit;
+          // Cache the resolved limit
+          _comboLimitsCache.set(comboName, { limit: contextLimit, ts: now });
+          log?.info?.(
+            "CONTEXT",
+            `Combo context limit: ${resolved.limit} (source=${resolved.source})`
+          );
+        } catch (err) {
+          log?.warn?.("CONTEXT", "Failed to resolve combo limits for compression: " + err);
         }
-        // chatCore executes per concrete target (handleSingleModel resolves
-        // provider/effectiveModel before delegating). Compress against THIS
-        // target's window; min(...allTargets) is only a defensive fallback —
-        // the old unconditional min compressed a 1M-target request at the
-        // smallest sibling's window ("agent keeps forgetting things").
-        // An explicit `context_length` on the combo record (Agent Features →
-        // Context length) is an operator declaration and outranks the inferred
-        // per-target window — see resolveComboContextLimit().
-        const rawComboContextLength = (comboConfig as { context_length?: unknown } | null)
-          ?.context_length;
-        const comboContextLength =
-          typeof rawComboContextLength === "number" &&
-          Number.isFinite(rawComboContextLength) &&
-          rawComboContextLength > 0
-            ? rawComboContextLength
-            : null;
-        const resolved = resolveComboContextLimit({
-          provider,
-          model: effectiveModel,
-          comboTargetLimits,
-          comboContextLength,
-        });
-        contextLimit = resolved.limit;
-        // "fallback" is the generic default when the target and siblings lack a sourced window.
-        contextLimitEnforced = !resolved.placeholder && resolved.source !== "fallback";
-        log?.info?.(
-          "CONTEXT",
-          `Combo context limit: ${resolved.limit} (source=${resolved.source})`
-        );
-      } catch (err) {
-        log?.warn?.("CONTEXT", "Failed to resolve combo limits for compression: " + err);
+
       }
     }
 
@@ -2744,9 +2767,6 @@ async function handleChatCoreInner({
     );
 
   try {
-    if (sourceFormat === FORMATS.OPENAI_RESPONSES) {
-      enforceResponsesToolHistory(body as Record<string, unknown>);
-    }
     if (nativeResponsesPassthrough) {
       translatedBody = stampNativeResponsesPassthroughBody(
         applyReasoningRuleDirective(body, "openai-responses") as Record<string, unknown>,
@@ -2805,7 +2825,6 @@ async function handleChatCoreInner({
         effectiveModel,
         targetFormat,
         preserveCacheControl,
-        connectionCacheOverride,
         normalizeClaudeUpstreamMessages,
         applyReasoningRuleDirective,
         log,
@@ -2897,7 +2916,6 @@ async function handleChatCoreInner({
           signatureNamespace: connectionId,
           copilotClient: copilotCompatibleReasoning,
           reasoningCacheScope,
-          antigravitySessionKey,
           videoTranscriptSensitive: videoBridgeObserved,
           onReasoningReplayHistory: (messages) => {
             reasoningReplayHistory = messages;
@@ -3140,6 +3158,10 @@ async function handleChatCoreInner({
   });
   releaseClientAbortListener = streamController.releaseClientAbortListener;
 
+  const sessionDedupMap =
+    (body as Record<string, unknown>).__sessionDedupMap__ instanceof Map
+      ? ((body as Record<string, unknown>).__sessionDedupMap__ as Map<string, string>)
+      : undefined;
   const dedupRequestBody: Record<string, unknown> = {
     ...translatedBody,
     model: `${provider}/${model}`,
@@ -3187,6 +3209,7 @@ async function handleChatCoreInner({
     credentials,
     dedupEnabled,
     dedupHash,
+    sessionDedupMap,
     effectiveModel,
     executor,
     extendedContext,
@@ -3323,7 +3346,6 @@ async function handleChatCoreInner({
 
   let credentialRefreshPersistRan = false;
   const hadStreamOptions =
-    provider !== "codex" &&
     targetFormat === FORMATS.OPENAI_RESPONSES &&
     translatedBody &&
     typeof translatedBody === "object" &&
@@ -3346,23 +3368,17 @@ async function handleChatCoreInner({
     }
 
     const targetCredentials = (currentCreds || credentials || {}) as Record<string, unknown>;
-    const refreshFence = provider === "codex" ? (getCodexOperationFence(String(targetCredentials.connectionId || connectionId || "")) ?? captureCodexConnectionFence(targetCredentials)) : null;
     const attemptedRefreshToken =
       typeof targetCredentials?.refreshToken === "string" ? targetCredentials.refreshToken : null;
     credentialRefreshPersistRan = false;
-    const persistFn = refreshFence && !isPassiveCodex(provider)
+    const persistFn = onCredentialsRefreshed
       ? async (refreshResult: Record<string, unknown>) => {
-          await persistCodexRefresh(refreshResult, refreshFence);
           credentialRefreshPersistRan = true;
+          Object.assign(targetCredentials, refreshResult);
+          Object.assign(credentials, refreshResult);
+          await onCredentialsRefreshed(refreshResult);
         }
-      : onCredentialsRefreshed && provider !== "codex"
-        ? async (refreshResult: Record<string, unknown>) => {
-            credentialRefreshPersistRan = true;
-            Object.assign(targetCredentials, refreshResult);
-            Object.assign(credentials, refreshResult);
-            await onCredentialsRefreshed(refreshResult);
-          }
-        : undefined;
+      : undefined;
 
     const casConnectionId =
       typeof targetCredentials?.connectionId === "string"
@@ -3529,8 +3545,6 @@ async function handleChatCoreInner({
     }
     const persistentMessage = projectRetainedProviderFailureMessage(message, videoBridgeObserved);
     const errorConnectionId = getCurrentConnectionId() || connectionId;
-    const failureFence = errorConnectionId ? getCodexOperationFence(errorConnectionId) : null;
-    if (failureFence && !isCodexConnectionFenceCurrent(failureFence)) return;
     if (errorConnectionId && errorType) {
       try {
         if (
@@ -3840,6 +3854,20 @@ async function handleChatCoreInner({
             label: "GCP project required",
             suffix: "routing to other accounts (enter a Project ID to restore)",
           });
+        } else if (errorType === PROVIDER_ERROR_TYPES.FINGERPRINT_REJECTION) {
+          // Cloudflare challenge or fingerprint rejection: non-terminal transient edge block,
+          // never a credential ban. Exclude connection briefly so combos fall over to other accounts.
+          const cfCooldownMs = retryAfterMs || COOLDOWN_MS.rateLimit;
+          await excludeConnectionForCooldown({
+            connectionId: errorConnectionId,
+            errorType,
+            message: persistentMessage,
+            statusCode,
+            cooldownMs: cfCooldownMs,
+            skipCooldownForProbe: true,
+            label: "Cloudflare challenge/fingerprint rejection",
+            suffix: "connection stays active, falling over to other accounts",
+          });
         } else if (
           errorType === PROVIDER_ERROR_TYPES.MODEL_NOT_FOUND &&
           // Codex can return this refusal between successful calls on the same account.
@@ -4001,7 +4029,6 @@ async function handleChatCoreInner({
   // Non-streaming response
   if (!stream) {
     const nonStreamingOutcome = await runNonStreamingResponse({
-      agentContext,
       reportSignatureFailure,
       geminiPromptCacheMode,
       isScopedGeminiCacheTarget,
@@ -4075,6 +4102,7 @@ async function handleChatCoreInner({
       markAccountSemaphoreBlocked,
       memoryOwnerId,
       memorySettings,
+      projectContext: memoryProjectContext,
       model,
       normalizeHeaders,
       normalizeUsage,
@@ -4086,7 +4114,6 @@ async function handleChatCoreInner({
       persistFailureUsage,
       pipelineRecovered,
       pipelineSessionId,
-      antigravitySessionKey,
       preserveCacheControl,
       provider,
       providerHeaders,
@@ -4103,7 +4130,6 @@ async function handleChatCoreInner({
       requestToolIdentityMap,
       retryAfterHeaderMaxMs,
       resolveReportedServiceTier,
-      piiTokensMinted,
       runMemoryExtractionGate,
       runPluginOnResponseHook,
       sanitizeErrorMessage,
@@ -4149,7 +4175,6 @@ async function handleChatCoreInner({
   }
 
   const streamingTailOutcome = await runStreamingTail({
-    agentContext,
     upstreamHttpSelection,
     geminiPromptCacheMode,
     isScopedGeminiCacheTarget,
@@ -4199,6 +4224,7 @@ async function handleChatCoreInner({
     managedLease,
     memoryOwnerId,
     memorySettings,
+    projectContext: memoryProjectContext,
     model,
     onRequestSuccess,
     onStreamFailure,
@@ -4207,7 +4233,6 @@ async function handleChatCoreInner({
     pendingRequestOwner,
     persistAttemptLogs,
     persistFailureUsage,
-    piiTokensMinted,
     pipelineSessionId,
     provider,
     providerHeaders,

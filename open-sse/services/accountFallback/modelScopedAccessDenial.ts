@@ -1,8 +1,9 @@
 /**
- * A 401/403 with the exact `invalid_model` code or model-access message scopes
- * the denial to the requested model across providers. Explicit credential
- * failures take precedence. Kilo also uses `PAID_MODEL_AUTH_REQUIRED` for paid
- * models unavailable to the account, leaving its free models accessible.
+ * A 401/403 with the exact `invalid_model` code, model-access message, or
+ * agentic-harness gating scopes the denial to the requested model across
+ * providers. Explicit credential failures take precedence. Kilo also uses
+ * `PAID_MODEL_AUTH_REQUIRED` for paid models unavailable to the account,
+ * leaving its free models accessible.
  */
 import { resolveProviderId } from "../../../src/shared/constants/providers";
 import { getM365FailureScope } from "../m365ErrorPolicy.ts";
@@ -10,6 +11,8 @@ import { getM365FailureScope } from "../m365ErrorPolicy.ts";
 const MODEL_ACCESS_DENIAL_MESSAGE =
   /the model does not exist or you do not have access to it(?:[.!?\s]|$)/i;
 const INVALID_MODEL_JSON_CODE = /["']code["']\s*:\s*["']invalid_model["']/i;
+const AGENTIC_HARNESS_GATED_MESSAGE =
+  /\b(?:only available on agentic harnesses|agentic harnesses|openrouter\.ai\/apps)\b/i;
 const INVALID_CREDENTIAL_MESSAGE =
   /\b(?:invalid|expired|revoked|missing)\s+(?:api[ -]?key|access[ -]?token|bearer[ -]?token)\b|\bauthentication expired\b/i;
 
@@ -30,7 +33,31 @@ export function isModelScopedAccessDenial(
   if (getM365FailureScope(provider, status, errorText, structuredError) === "model") return true;
   if (isKiloPaidModelAuthRequired(provider, status, errorText, structuredError, upstreamErrorBody))
     return true;
+  if (isOpenRouterHarnessAccessDenial(provider, status, errorText, structuredError)) return true;
   return isInvalidModelAccessDenial(status, errorText, structuredError);
+}
+
+function isOpenRouterHarnessAccessDenial(
+  _provider: string | null | undefined,
+  status: number,
+  errorText: unknown,
+  structuredError?: { code?: unknown; message?: unknown } | null
+): boolean {
+  if (status !== 403 && status !== 401) return false;
+  let text = "";
+  if (typeof errorText === "string") text = errorText;
+  else {
+    try {
+      text = JSON.stringify(errorText ?? "");
+    } catch {
+      return false;
+    }
+  }
+  const structuredMessage =
+    typeof structuredError?.message === "string" ? structuredError.message : "";
+  const combined = [text, structuredMessage].join(" ");
+  if (INVALID_CREDENTIAL_MESSAGE.test(combined)) return false;
+  return AGENTIC_HARNESS_GATED_MESSAGE.test(combined);
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
