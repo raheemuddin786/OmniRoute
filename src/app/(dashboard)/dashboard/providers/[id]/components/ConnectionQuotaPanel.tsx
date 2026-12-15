@@ -262,6 +262,7 @@ export default function ConnectionQuotaPanel({
         {worstOtherRows.map((row) => {
           const pct = usedPercent(row);
           const colors = getBarColor(remainingOf(row));
+          const countdown = formatCountdown(row.resetAt);
           return (
             <span
               key={row.name}
@@ -271,6 +272,7 @@ export default function ConnectionQuotaPanel({
             >
               {modelChipLabel(row.displayName || row.name)}
               {pct === null ? " —" : ` ${pct}%`}
+              {countdown ? <span className="opacity-80">· {countdown}</span> : null}
             </span>
           );
         })}
