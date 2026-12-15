@@ -102,9 +102,11 @@ export function formatApiKeyLabel(
  * @returns {string}
  */
 export function fmtCompact(n: number | null | undefined) {
-  if (!n) return new Intl.NumberFormat().format(0);
-  const abs = Math.abs(n);
+  if (n === null || n === undefined || isNaN(n)) return "0";
+  if (n === 0) return "0";
   const sign = n < 0 ? "-" : "";
+  const abs = Math.abs(n);
+  // Rollover thresholds: abs / 1e6 >= 0.99995 rounds to 1.0M with toFixed(1)
   if (abs >= 999_950_000) return `${sign}${(abs / 1_000_000_000).toFixed(1)}B`;
   if (abs >= 999_950) return `${sign}${(abs / 1_000_000).toFixed(1)}M`;
   if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(1)}K`;
@@ -135,6 +137,136 @@ export function formatCost(usd: number | null | undefined): string {
 }
 
 export const fmtCost = formatCost;
+
+/**
+ * Known scaffolding prefixes injected by client-side agent frameworks that
+ * should be stripped so the user-facing topic preview reflects genuine human
+ * intent, not injected system context.
+ *
+ * These are opt-in display filters only — the underlying stored prompt text is
+ * never mutated. Matching is case-insensitive on the trimmed line prefix.
+ */
+const SCAFFOLDING_PREFIXES = [
+  "Memory context:",
+  "System Directives:",
+  "System Prompt:",
+  "Developer:",
+  "File read context:",
+  "Prompt injection guard:",
+  "PROJECT CONTEXT",
+  "Conversation History:",
+  "DETECTED PROJECT STACK:",
+  "<system-reminder>",
+  "</system-reminder>",
+  "IMPORTANT: These instructions",
+  "EXISTING INTENT LEDGER:",
+  "NEW USER MESSAGE:",
+  "<pasted_content",
+  "</pasted_content>",
+  "[SPB Guidance:",
+  "[SPB Diagnostic Guidance:",
+  "[SPB Intent Ledger:",
+  "[SPB Autonomous",
+  "[SPB-IR",
+  "[Auto-Recovery Directive:",
+  "[Role Directive:",
+  "[Context Scope:",
+  "[Completion Standard:",
+  "[Execution Standard:",
+  "[Deferred Tools Protocol:",
+  "This session is being continued from a previous conversation that ran out of context",
+  "No existing intent ledger items to continue or amend",
+  "Output token limit hit. Resume directly",
+];
+
+/**
+ * Extract a clean user intent line from prompt text by stripping leading
+ * agent-framework scaffolding (e.g. "Memory context: ...", "PROJECT CONTEXT...",
+ * "NEW USER MESSAGE:", XML tags like `<system-reminder>`, `<local-command-caveat>`,
+ * or embedded "USER PROMPT:\n..."). Returns the genuine human prompt.
+ * Never mutates the stored source — display-only filtering.
+ *
+ * @param {string} prompt - Raw prompt text (may contain scaffolding prefixes)
+ * @returns {string} Clean intent line suitable for topic previews
+ */
+export function extractUserIntent(prompt: string): string {
+  if (!prompt || typeof prompt !== "string") return "";
+
+  const trimmedPrompt = prompt.trim();
+
+  // If prompt is a raw JSON payload containing upstreamHttp metadata (e.g. proxy telemetry),
+  // do NOT return raw JSON or format as [HTTP Call] if there's any way to represent it cleanly.
+  if (trimmedPrompt.startsWith("{") && trimmedPrompt.includes('"upstreamHttp"')) {
+    try {
+      const parsed = JSON.parse(trimmedPrompt) as {
+        upstreamHttp?: {
+          send?: {
+            method?: string;
+            provider?: string;
+            model?: string;
+            status?: number;
+            durationMs?: number;
+          };
+        };
+      };
+      if (parsed.upstreamHttp?.send) {
+        const s = parsed.upstreamHttp.send;
+        return `API Request (${s.model || s.provider || "completion"})`;
+      }
+    } catch {
+      // Fall through to general processing
+    }
+  }
+
+  // Strip all agentic scaffolding XML-like blocks and system directives upfront
+  let cleaned = trimmedPrompt
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "")
+    .replace(/<local-command-caveat>[\s\S]*?<\/local-command-caveat>/gi, "")
+    .replace(/<command-name>[\s\S]*?<\/command-name>/gi, "")
+    .replace(/<command-message>[\s\S]*?<\/command-message>/gi, "")
+    .replace(/<command-args>[\s\S]*?<\/command-args>/gi, "")
+    .replace(/<local-command-stdout>[\s\S]*?<\/local-command-stdout>/gi, "")
+    .replace(/<pasted_content>[\s\S]*?<\/pasted_content>/gi, "")
+    .replace(
+      /\[(?:SPB Guidance|SPB Diagnostic Guidance|SPB Intent Ledger|SPB Autonomous|SPB-IR|Auto-Recovery Directive|Role Directive|Context Scope|Completion Standard|Execution Standard|Deferred Tools Protocol)[\s\S]*?\]/gi,
+      ""
+    )
+    .replace(
+      /Exploration checkpoint reached[\s\S]*?(?:Resume and complete ongoing implementation[^\n]*\.?)/gi,
+      ""
+    )
+    .replace(/EXISTING INTENT LEDGER:[\s\S]*?(?:NEW USER MESSAGE:|$)/gi, "")
+    .replace(/NEW USER MESSAGE:\s*/gi, "")
+    .replace(/USER PROMPT:\s*/gi, "")
+    .trim();
+
+  // Scan line-by-line for genuine human user lines
+  const lines = cleaned.split("\n");
+  const genuineLines: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) continue;
+    const isScaffolding = SCAFFOLDING_PREFIXES.some((prefix) =>
+      trimmed.toLowerCase().startsWith(prefix.toLowerCase())
+    );
+    if (!isScaffolding) {
+      genuineLines.push(trimmed);
+    }
+  }
+
+  if (genuineLines.length > 0) {
+    return genuineLines.join("\n").trim();
+  }
+
+  // If all lines were scaffolding/directives, return empty string so callers know no human intent was found
+  if (cleaned.length === 0 || genuineLines.length === 0) {
+    return "";
+  }
+
+  // Fallback: return original trimmed string
+  return trimmedPrompt;
+}
 
 /**
  * Truncate a URL for compact display.

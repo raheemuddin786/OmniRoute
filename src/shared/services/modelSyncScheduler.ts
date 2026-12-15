@@ -10,6 +10,10 @@
 
 import { randomUUID } from "node:crypto";
 import { Agent, buildConnector, fetch as undiciFetch, type Dispatcher } from "undici";
+import {
+  checkCloudQuotaGate,
+  buildLocalProbeResponse,
+} from "@omniroute/open-sse/services/cloudQuotaGate.ts";
 import { getSettings, updateSettings } from "@/lib/db/settings";
 import { isConnectionUnavailableToAuxiliaryActivity } from "@/lib/exclusiveLeaseIsolation";
 import { getRuntimePorts } from "@/lib/runtime/ports";
@@ -118,6 +122,13 @@ export const fetchModelSyncInternal: typeof fetch = async (input, init = {}) => 
   }
 
   const requestInit = { ...init, redirect: "error" as const };
+  const targetProvider = inputUrl.searchParams.get("provider");
+  if (targetProvider === "claude-web") {
+    const gate = checkCloudQuotaGate("claude-web", "model-sync", { isAutomatedProbe: true });
+    if (!gate.allowed) {
+      return buildLocalProbeResponse("claude-web", "model-sync", false);
+    }
+  }
   if (inputUrl.protocol === "https:") {
     return fetchWithDispatcher(inputUrl, {
       ...requestInit,
