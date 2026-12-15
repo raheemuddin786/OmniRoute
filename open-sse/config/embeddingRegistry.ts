@@ -25,6 +25,8 @@ export interface EmbeddingModel {
   id: string;
   name: string;
   dimensions?: number;
+  /** Optional maximum input token limit for this embedding model. */
+  maxInputTokens?: number;
   /** Structured input modalities explicitly supported by this registry model. */
   modalities?: EmbeddingModality[];
   /**
@@ -858,4 +860,47 @@ export function getAllEmbeddingModels() {
     }
   }
   return models;
+}
+
+const DEFAULT_LOCAL_EMBEDDING_MAX_INPUT_TOKENS = 2048;
+
+export function isLoopbackUrl(urlStr: string | undefined): boolean {
+  if (!urlStr) return false;
+  try {
+    const host = new URL(urlStr).hostname;
+    return host === "localhost" || host === "127.0.0.1" || host === "::1";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve the maximum input token limit for an embedding model from the registry.
+ * Returns `undefined` when unknown unless `OMNIROUTE_EMBEDDING_DEFAULT_MAX_TOKENS`
+ * is explicitly set or the provider is a local loopback endpoint.
+ */
+export function getEmbeddingModelMaxInputTokens(
+  providerId: string,
+  modelId: string
+): number | undefined {
+  const provider = EMBEDDING_PROVIDERS[providerId];
+  const model = provider?.models.find((m) => m.id === modelId);
+  if (
+    typeof model?.maxInputTokens === "number" &&
+    Number.isFinite(model.maxInputTokens) &&
+    model.maxInputTokens > 0
+  ) {
+    return Math.floor(model.maxInputTokens);
+  }
+  const envRaw = process.env.OMNIROUTE_EMBEDDING_DEFAULT_MAX_TOKENS;
+  if (envRaw !== undefined && envRaw.trim() !== "") {
+    const envVal = Number(envRaw);
+    if (Number.isFinite(envVal) && envVal > 0) {
+      return Math.floor(envVal);
+    }
+  }
+  if (isLoopbackUrl(provider?.baseUrl)) {
+    return DEFAULT_LOCAL_EMBEDDING_MAX_INPUT_TOKENS;
+  }
+  return undefined;
 }
