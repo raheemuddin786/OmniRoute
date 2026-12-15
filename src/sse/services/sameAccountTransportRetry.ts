@@ -67,6 +67,11 @@ export function isRetryablePreOutputTransportError(
   if (/invalid_request|prompt is too long|context.?length|unsupported model/i.test(text)) {
     return false;
   }
+  if (
+    /\b(?:referenceerror|typeerror|syntaxerror)\b|is not defined|cannot read propert/i.test(text)
+  ) {
+    return false;
+  }
 
   const statusRetryable = isRetryableTransportStatus(status);
   const textRetryable = RETRYABLE_TRANSPORT_TEXT.some((pattern) => pattern.test(text));

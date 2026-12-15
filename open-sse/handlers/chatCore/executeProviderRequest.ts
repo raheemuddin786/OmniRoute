@@ -133,6 +133,7 @@ export type ExecuteProviderRequestDeps = {
   credentials: Record<string, unknown> | null | undefined;
   dedupEnabled: boolean;
   dedupHash: string | null;
+  sessionDedupMap?: Map<string, string>;
   effectiveModel: string;
   executor: Pick<BaseExecutor, "execute">;
   extendedContext?: boolean;
@@ -204,6 +205,7 @@ export async function executeProviderRequest(
     credentials,
     dedupEnabled,
     dedupHash,
+    sessionDedupMap,
     executor,
     extendedContext,
     getExecutionCredentials,
@@ -422,6 +424,7 @@ export async function executeProviderRequest(
                         upstreamExtraHeaders: buildUpstreamHeadersForExecute(modelToCall),
                         clientHeaders: getExecutorClientHeaders(),
                         clientResponseFormat,
+                        sessionDedupMap,
                         onCredentialsRefreshed: fencedCredentialsRefreshed,
                         skipUpstreamRetry,
                         contextEditing: { enabled: contextEditingEnabled },
