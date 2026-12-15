@@ -576,7 +576,7 @@ async function applySpbOutboundZeroLoss(
         if (comboName) {
           const combo = await getComboByName(comboName).catch(() => null);
           if (combo) {
-            return (handleComboChat as any)({
+            return handleComboChat({
               body: newBody,
               combo,
               endpointPath: new URL(request.url).pathname,
@@ -1754,10 +1754,37 @@ async function handleChatImplementation(
         try {
           const dynamicCandidates = resolveVirtualTierModels(activeTier);
           if (dynamicCandidates.length > 0) {
-            selectedTarget = dynamicCandidates[0];
+            log.info(
+              "SPB",
+              `SPB-IR Dynamic Dispatch: ${modelStr} → combo spb:${activeTier} (${dynamicCandidates.length} candidates, phase=${spbDecision?.intent?.taskPhase || "DEFAULT"})`
+            );
+            return handleComboChat({
+              body: { ...body, _spbActive: true, _spbDecision: spbDecision },
+              combo: {
+                name: `spb:${activeTier}`,
+                strategy: "priority",
+                models: dynamicCandidates,
+              },
+              handleSingleModel: (
+                targetBody: Record<string, unknown>,
+                targetModel: string,
+                targetOptions?: Record<string, unknown>
+              ) =>
+                handleSingleModelChat({
+                  ...chatParams,
+                  body: targetBody,
+                  modelStr: targetModel,
+                  ...targetOptions,
+                }),
+              log,
+              clientRawRequest,
+              ccSessionId: sessionId,
+              apiKeyInfo,
+              userAgent,
+            });
           }
         } catch {
-          // fail open
+          // fail open to 503 below
         }
       }
     }
