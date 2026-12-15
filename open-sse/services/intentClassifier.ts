@@ -8,12 +8,26 @@
  * Execution: purely synchronous, <1ms, no I/O.
  */
 
-export type IntentType = "code" | "math" | "reasoning" | "creative" | "simple" | "medium";
+export type IntentType =
+  | "code"
+  | "math"
+  | "reasoning"
+  | "creative"
+  | "simple"
+  | "medium"
+  | "planning"
+  | "debugging"
+  | "documentation"
+  | "review";
 
 export interface ClassificationResult {
   type: IntentType;
   confidence: number;
   signals: string[];
+  // Raw keyword match counts per intent type for debugging/eval
+  keywordCounts?: Record<IntentType, number>;
+  // Detected language hints (e.g. "zh", "ja", "ko", "ru", "ar")
+  languageHints?: string[];
 }
 
 export const CODE_KEYWORDS: readonly string[] = [
@@ -521,6 +535,261 @@ export const CREATIVE_KEYWORDS: readonly string[] = [
   "مقالة",
 ];
 
+export const PLANNING_KEYWORDS: readonly string[] = [
+  // English
+  "plan",
+  "planning",
+  "roadmap",
+  "strategy",
+  "design",
+  "architecture",
+  "blueprint",
+  "architect",
+  "redesign",
+  "workflow",
+  "multi-step",
+  "multi-page",
+  "system architecture",
+  "end-to-end",
+  "feature planning",
+  // Português
+  "planejar",
+  "planejamento",
+  "estratégia",
+  "design",
+  "arquitetura",
+  "projeto",
+  "fluxo de trabalho",
+  // Español
+  "planificar",
+  "planificación",
+  "estrategia",
+  "diseño",
+  "arquitectura",
+  "flujo de trabajo",
+  // 中文
+  "规划",
+  "计划",
+  "策略",
+  "设计",
+  "架构",
+  "工作流",
+  // 日本語
+  "計画",
+  "プラン",
+  "設計",
+  "アーキテクチャ",
+  // Русский
+  "планирование",
+  "планировать",
+  "стратегия",
+  "архитектура",
+  // Deutsch
+  "planen",
+  "planung",
+  "strategie",
+  "architektur",
+  // 한국어
+  "계획",
+  "기획",
+  "전략",
+  "설계",
+  // العربية
+  "تخطيط",
+  "خطة",
+  "استراتيجية",
+  "هندسة",
+];
+
+export const DEBUGGING_KEYWORDS: readonly string[] = [
+  // English
+  "debug",
+  "debugging",
+  "fix bug",
+  "fix error",
+  "troubleshoot",
+  "trace",
+  "stack trace",
+  "error",
+  "exception",
+  "crash",
+  "breakpoint",
+  // Português
+  "depurar",
+  "depuração",
+  "corrigir bug",
+  "corrigir erro",
+  "rastrear",
+  "stack trace",
+  "erro",
+  "exceção",
+  "falha",
+  // Español
+  "depurar",
+  "depuración",
+  "corregir error",
+  "rastrear",
+  "traza",
+  "error",
+  "excepción",
+  "fallo",
+  // 中文
+  "调试",
+  "修复bug",
+  "修复错误",
+  "排查",
+  "堆栈跟踪",
+  "错误",
+  "异常",
+  "崩溃",
+  // 日本語
+  "デバッグ",
+  "デバッギング",
+  "バグ修正",
+  "エラー修正",
+  "スタックトレース",
+  "エラー",
+  "例外",
+  // Русский
+  "отладка",
+  "исправить ошибку",
+  "трассировка",
+  "ошибка",
+  "исключение",
+  // Deutsch
+  "debuggen",
+  "fehler beheben",
+  "stack trace",
+  "fehler",
+  "ausnahme",
+  // 한국어
+  "디버깅",
+  "버그 수정",
+  "오류 수정",
+  "스택 트레이스",
+  // العربية
+  "تصحيح الأخطاء",
+  "إصلاح خطأ",
+  "تتبع المكدس",
+  "خطأ",
+  "استثناء",
+];
+
+export const DOCUMENTATION_KEYWORDS: readonly string[] = [
+  // English
+  "document",
+  "documentation",
+  "docs",
+  "readme",
+  "comment",
+  "comments",
+  "docstring",
+  "docstrings",
+  "write docs",
+  "api docs",
+  "technical documentation",
+  // Português
+  "documentar",
+  "documentação",
+  "comentário",
+  "comentários",
+  "docstring",
+  "escrever docs",
+  // Español
+  "documentar",
+  "documentación",
+  "comentario",
+  "comentarios",
+  "docstring",
+  "escribir docs",
+  // 中文
+  "文档",
+  "注释",
+  "注释文档",
+  "编写文档",
+  // 日本語
+  "ドキュメント",
+  "ドキュメンテーション",
+  "コメント",
+  "ドックストリング",
+  // Русский
+  "документировать",
+  "документация",
+  "комментарий",
+  // Deutsch
+  "dokumentieren",
+  "dokumentation",
+  "kommentar",
+  // 한국어
+  "문서화",
+  "주석",
+  // العربية
+  "توثيق",
+  "تعليق",
+];
+
+export const REVIEW_KEYWORDS: readonly string[] = [
+  // English
+  "review",
+  "code review",
+  "review code",
+  "pull request",
+  "pr review",
+  "audit",
+  "inspect",
+  "inspection",
+  "peer review",
+  // Português
+  "revisar",
+  "revisão de código",
+  "code review",
+  "pull request",
+  "auditoria",
+  "inspecionar",
+  // Español
+  "revisar",
+  "revisión de código",
+  "code review",
+  "pull request",
+  "auditoría",
+  "inspección",
+  // 中文
+  "代码审查",
+  "审查代码",
+  "拉取请求",
+  "审计",
+  "检查",
+  // 日本語
+  "レビュー",
+  "コードレビュー",
+  "プルリクエスト",
+  "監査",
+  "検査",
+  // Русский
+  "обзор",
+  "код-ревью",
+  "pull request",
+  "аудит",
+  "инспекция",
+  // Deutsch
+  "review",
+  "code review",
+  "pull request",
+  "audit",
+  "inspektion",
+  // 한국어
+  "리뷰",
+  "코드 리뷰",
+  "풀 리퀘스트",
+  "감사",
+  // العربية
+  "مراجعة",
+  "مراجعة الكود",
+  "سحب طلب",
+  "تدقيق",
+  "فحص",
+];
+
 export const SIMPLE_KEYWORDS: readonly string[] = [
   // English
   "what is",
@@ -622,16 +891,24 @@ const MATH_MATCHERS = MATH_KEYWORDS.map(compileKeywordMatcher);
 const REASONING_MATCHERS = REASONING_KEYWORDS.map(compileKeywordMatcher);
 const CREATIVE_MATCHERS = CREATIVE_KEYWORDS.map(compileKeywordMatcher);
 const SIMPLE_MATCHERS = SIMPLE_KEYWORDS.map(compileKeywordMatcher);
+const PLANNING_MATCHERS = PLANNING_KEYWORDS.map(compileKeywordMatcher);
+const DEBUGGING_MATCHERS = DEBUGGING_KEYWORDS.map(compileKeywordMatcher);
+const DOCUMENTATION_MATCHERS = DOCUMENTATION_KEYWORDS.map(compileKeywordMatcher);
+const REVIEW_MATCHERS = REVIEW_KEYWORDS.map(compileKeywordMatcher);
 
 /**
  * Classify a prompt's intent using multilingual keyword matching.
- * Priority: code > math > reasoning > creative > simple > medium (default)
+ * Priority: code > planning > debugging > documentation > review > math > reasoning > creative > simple > medium (default)
  */
 export function classifyPromptIntent(prompt: string, systemPrompt?: string): IntentType {
   const fullText = `${systemPrompt ?? ""} ${prompt}`.toLowerCase();
   const wordCount = prompt.trim().split(/\s+/).length;
 
   if (hasKeyword(fullText, CODE_MATCHERS)) return "code";
+  if (hasKeyword(fullText, PLANNING_MATCHERS)) return "planning";
+  if (hasKeyword(fullText, DEBUGGING_MATCHERS)) return "debugging";
+  if (hasKeyword(fullText, DOCUMENTATION_MATCHERS)) return "documentation";
+  if (hasKeyword(fullText, REVIEW_MATCHERS)) return "review";
   if (hasKeyword(fullText, MATH_MATCHERS)) return "math";
   if (hasKeyword(fullText, REASONING_MATCHERS)) return "reasoning";
   if (hasKeyword(fullText, CREATIVE_MATCHERS)) return "creative";
@@ -654,34 +931,156 @@ export const DEFAULT_INTENT_CONFIG: IntentClassifierConfig = {
   simpleMaxWords: 60,
 };
 
+export type CustomKeywordWeights = Partial<Record<IntentType, readonly string[]>>;
+
+export function classifyWithConfig(
+  text: string,
+  config?: CustomKeywordWeights
+): ClassificationResult;
 export function classifyWithConfig(
   prompt: string,
   config: IntentClassifierConfig,
   systemPrompt?: string
-): IntentType {
-  if (!config.enabled) return "medium";
-  const fullText = `${systemPrompt ?? ""} ${prompt}`.toLowerCase();
-  const wordCount = prompt.trim().split(/\s+/).length;
-  const maxSimpleWords = config.simpleMaxWords ?? 60;
-  const codeKws = config.extraCodeKeywords?.length
-    ? [...CODE_MATCHERS, ...config.extraCodeKeywords.map(compileKeywordMatcher)]
-    : CODE_MATCHERS;
-  const mathKws = config.extraMathKeywords?.length
-    ? [...MATH_MATCHERS, ...config.extraMathKeywords.map(compileKeywordMatcher)]
-    : MATH_MATCHERS;
-  const reasoningKws = config.extraReasoningKeywords?.length
-    ? [...REASONING_MATCHERS, ...config.extraReasoningKeywords.map(compileKeywordMatcher)]
-    : REASONING_MATCHERS;
-  const creativeKws = config.extraCreativeKeywords?.length
-    ? [...CREATIVE_MATCHERS, ...config.extraCreativeKeywords.map(compileKeywordMatcher)]
-    : CREATIVE_MATCHERS;
-  const simpleKws = config.extraSimpleKeywords?.length
-    ? [...SIMPLE_MATCHERS, ...config.extraSimpleKeywords.map(compileKeywordMatcher)]
-    : SIMPLE_MATCHERS;
-  if (hasKeyword(fullText, codeKws)) return "code";
-  if (hasKeyword(fullText, mathKws)) return "math";
-  if (hasKeyword(fullText, reasoningKws)) return "reasoning";
-  if (hasKeyword(fullText, creativeKws)) return "creative";
-  if (wordCount < maxSimpleWords && hasKeyword(fullText, simpleKws)) return "simple";
-  return "medium";
+): IntentType;
+export function classifyWithConfig(
+  promptOrText: string,
+  config?: IntentClassifierConfig | CustomKeywordWeights,
+  systemPrompt?: string
+): IntentType | ClassificationResult {
+  // Legacy signature: (prompt: string, config: IntentClassifierConfig, systemPrompt?: string) => IntentType
+  if (
+    config &&
+    ("enabled" in config || "simpleMaxWords" in config || "extraCodeKeywords" in config)
+  ) {
+    const legacyCfg = config as IntentClassifierConfig;
+    if (!legacyCfg.enabled) return "medium";
+    const fullText = `${systemPrompt ?? ""} ${promptOrText}`.toLowerCase();
+    const wordCount = promptOrText.trim().split(/\s+/).length;
+    const maxSimpleWords = legacyCfg.simpleMaxWords ?? 60;
+    const codeKws = legacyCfg.extraCodeKeywords?.length
+      ? [...CODE_MATCHERS, ...legacyCfg.extraCodeKeywords.map(compileKeywordMatcher)]
+      : CODE_MATCHERS;
+    const mathKws = legacyCfg.extraMathKeywords?.length
+      ? [...MATH_MATCHERS, ...legacyCfg.extraMathKeywords.map(compileKeywordMatcher)]
+      : MATH_MATCHERS;
+    const reasoningKws = legacyCfg.extraReasoningKeywords?.length
+      ? [...REASONING_MATCHERS, ...legacyCfg.extraReasoningKeywords.map(compileKeywordMatcher)]
+      : REASONING_MATCHERS;
+    const creativeKws = legacyCfg.extraCreativeKeywords?.length
+      ? [...CREATIVE_MATCHERS, ...legacyCfg.extraCreativeKeywords.map(compileKeywordMatcher)]
+      : CREATIVE_MATCHERS;
+    const simpleKws = legacyCfg.extraSimpleKeywords?.length
+      ? [...SIMPLE_MATCHERS, ...legacyCfg.extraSimpleKeywords.map(compileKeywordMatcher)]
+      : SIMPLE_MATCHERS;
+
+    if (hasKeyword(fullText, codeKws)) return "code";
+    if (hasKeyword(fullText, mathKws)) return "math";
+    if (hasKeyword(fullText, reasoningKws)) return "reasoning";
+    if (hasKeyword(fullText, creativeKws)) return "creative";
+    if (wordCount < maxSimpleWords && hasKeyword(fullText, simpleKws)) return "simple";
+    return "medium";
+  }
+
+  // Enhanced signature: (text: string, config?: CustomKeywordWeights) => ClassificationResult
+  const customWeights = (config as CustomKeywordWeights) || {};
+  const lower = promptOrText.toLowerCase();
+  const words = lower.split(/\s+/).filter(Boolean);
+  const wordCount = words.length;
+
+  const kw: Record<string, readonly string[]> = {
+    code: customWeights.code ?? CODE_KEYWORDS,
+    math: customWeights.math ?? MATH_KEYWORDS,
+    reasoning: customWeights.reasoning ?? REASONING_KEYWORDS,
+    creative: customWeights.creative ?? CREATIVE_KEYWORDS,
+    simple: customWeights.simple ?? SIMPLE_KEYWORDS,
+    planning: customWeights.planning ?? PLANNING_KEYWORDS,
+    debugging: customWeights.debugging ?? DEBUGGING_KEYWORDS,
+    documentation: customWeights.documentation ?? DOCUMENTATION_KEYWORDS,
+    review: customWeights.review ?? REVIEW_KEYWORDS,
+  };
+
+  const counts: Record<IntentType, number> = {
+    code: 0,
+    math: 0,
+    reasoning: 0,
+    creative: 0,
+    simple: 0,
+    medium: 0,
+    planning: 0,
+    debugging: 0,
+    documentation: 0,
+    review: 0,
+  };
+
+  for (const [t, arr] of Object.entries(kw)) {
+    counts[t as IntentType] = arr.filter((k) => lower.includes(k.toLowerCase())).length;
+  }
+
+  // Detect language hints
+  const languageHints: string[] = [];
+  if (/[\u4e00-\u9fa5]/.test(promptOrText)) languageHints.push("zh");
+  if (/[\u3040-\u30ff]/.test(promptOrText)) languageHints.push("ja");
+  if (/[\uac00-\ud7af]/.test(promptOrText)) languageHints.push("ko");
+  if (/[\u0400-\u04ff]/.test(promptOrText)) languageHints.push("ru");
+  if (/[\u0600-\u06ff]/.test(promptOrText)) languageHints.push("ar");
+
+  // Determine highest matching type among priority candidates
+  const prioritizedTypes: IntentType[] = [
+    "planning",
+    "debugging",
+    "documentation",
+    "review",
+    "code",
+    "math",
+    "reasoning",
+    "creative",
+    "simple",
+  ];
+
+  let bestType: IntentType = "medium";
+  for (const pt of prioritizedTypes) {
+    if (counts[pt] > 0) {
+      bestType = pt;
+      break;
+    }
+  }
+
+  // Short prompt guard (<10 words): default to "medium" not "simple" unless explicit custom weights or strong non-simple keywords
+  if (wordCount < 10) {
+    const nonSimpleMatches = Object.entries(counts)
+      .filter(([k]) => k !== "simple" && k !== "medium")
+      .reduce((sum, [, c]) => sum + c, 0);
+
+    if (nonSimpleMatches === 0) {
+      return {
+        type: "medium",
+        confidence: 0.3,
+        signals: [],
+        keywordCounts: counts,
+        languageHints,
+      };
+    }
+  }
+
+  // Keyword density and confidence calculation
+  const totalMatches = Object.values(counts).reduce((a, b) => a + b, 0);
+  const density = totalMatches / Math.max(1, wordCount);
+  const confidence = Math.min(
+    0.95,
+    Math.max(0.1, 0.1 + density * 0.4 + Math.min(0.3, wordCount * 0.03))
+  );
+
+  const matchedSignals = Object.entries(counts)
+    .filter(([, c]) => c > 0)
+    .map(([k]) => k);
+
+  const resolvedType = bestType !== "medium" ? bestType : classifyPromptIntent(promptOrText);
+
+  return {
+    type: resolvedType,
+    confidence: Number(confidence.toFixed(2)),
+    signals: matchedSignals,
+    keywordCounts: counts,
+    languageHints,
+  };
 }
