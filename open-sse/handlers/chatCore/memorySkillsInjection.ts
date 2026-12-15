@@ -14,7 +14,6 @@ import { injectSkillsWithMetadata } from "@/lib/skills/injection";
 import { buildMemoryToolsForProvider } from "@/lib/skills/memoryBuiltins";
 import { skillRegistry } from "@/lib/skills/registry";
 import { FORMATS } from "../../translator/formats.ts";
-import { chatStrictForResponses } from "../../translator/helpers/toolStrict.ts";
 import {
   detectCachingContext,
   type CachingDetectionContext,
@@ -57,33 +56,6 @@ function orderToolsForCaching<T>(tools: T[], clientToolNames: Set<string>): T[] 
   const fromClient = tools.filter((tool) => clientToolNames.has(getToolName(tool)));
   const injected = tools.filter((tool) => !clientToolNames.has(getToolName(tool)));
   return [...fromClient, ...sortToolsByName(injected)];
-}
-
-/**
- * Memory / skill builders emit Chat-shaped function tools (`{type, function: {...}}`).
- * A Responses body declares them flat (`{type, name, parameters}`). The Chat shape only
- * worked while a Responses -> Chat translation normalized it; on a native Responses
- * passthrough it reaches the upstream, and strict ones reject it (Mistral /v1/responses:
- * 400 "tools.0.FunctionTool.name: Field required"). Same mapping as the Chat -> Responses
- * request translator (translator/request/openai-responses/toResponses.ts).
- */
-function toResponsesFunctionTool(tool: unknown): unknown {
-  if (!tool || typeof tool !== "object") return tool;
-  const record = tool as Record<string, unknown>;
-  const fn = record.function;
-  if (record.type !== "function" || !fn || typeof fn !== "object") return tool;
-  const fnRecord = fn as Record<string, unknown>;
-  return {
-    type: "function",
-    name: fnRecord.name,
-    ...(typeof fnRecord.description === "string" ? { description: fnRecord.description } : {}),
-    parameters: fnRecord.parameters ?? { type: "object", properties: {} },
-    strict: chatStrictForResponses(fnRecord),
-  };
-}
-
-function shapeInjectedTools(tools: unknown[], sourceFormat: string): unknown[] {
-  return sourceFormat === FORMATS.OPENAI_RESPONSES ? tools.map(toResponsesFunctionTool) : tools;
 }
 
 export function getSkillsProviderForFormat(
@@ -139,6 +111,7 @@ export async function injectMemoryAndSkills({
   sourceFormat,
   targetFormat,
   backgroundReason,
+  projectContext,
   log,
 }: {
   body: Record<string, unknown>;
@@ -150,19 +123,11 @@ export async function injectMemoryAndSkills({
   sourceFormat: string;
   targetFormat: string;
   backgroundReason: string | null;
+  projectContext?: { projectId?: string | null; workspaceRoot?: string | null };
   log: MemorySkillsLogger;
 }): Promise<MemorySkillsInjectionResult> {
   const memorySettings = memoryOwnerId
-    ? await getMemorySettings().catch((error) => {
-        // Defaults mean "memory off" for this request; leave a trace so that is not silent.
-        log?.debug?.(
-          "MEMORY",
-          `settings read failed, memory off for this request: ${
-            error instanceof Error ? error.message : String(error)
-          }`
-        );
-        return DEFAULT_MEMORY_SETTINGS;
-      })
+    ? await getMemorySettings().catch(() => DEFAULT_MEMORY_SETTINGS)
     : null;
 
   // Tools the client sent keep their order: a later cap (upstreamBody) keeps the head of
@@ -174,9 +139,42 @@ export async function injectMemoryAndSkills({
   const injectedCustomSkillNames: string[] = [];
   let memoryText: string | undefined;
 
+  const canonicalProvider = provider ? resolveProviderId(provider) : provider;
+  const providerDef = canonicalProvider ? getProviderById(canonicalProvider) : null;
+  const supportsToolCalling =
+    providerDef?.toolCalling !== "none" &&
+    canonicalProvider !== "claude-web" &&
+    canonicalProvider !== "chatgpt-web" &&
+    canonicalProvider !== "chatgpt-web-codex";
+
+  // Rapid Tool-Loop Optimization: In automated tool-use loops where turns consist solely
+  // of tool results or command feedback, avoid re-running heavy embedding calls and redundant RAG
+  // memory retrieval on every single iteration. Memory is safely preserved in session context.
+  const isPureToolResultTurn = (() => {
+    const msgs = Array.isArray(body.messages)
+      ? body.messages
+      : Array.isArray(body.input)
+        ? body.input
+        : [];
+    if (msgs.length === 0) return false;
+    const lastMsg = msgs[msgs.length - 1] as Record<string, unknown> | undefined;
+    if (!lastMsg) return false;
+    if (lastMsg.role === "tool") return true;
+    if (Array.isArray(lastMsg.content)) {
+      return lastMsg.content.every(
+        (p: unknown) =>
+          p &&
+          typeof p === "object" &&
+          (("type" in p && p.type === "tool_result") || "tool_use_id" in p)
+      );
+    }
+    return false;
+  })();
+
   if (
     memoryOwnerId &&
     memorySettings &&
+    !isPureToolResultTurn &&
     shouldInjectMemory(body as Parameters<typeof shouldInjectMemory>[0], {
       enabled: memorySettings.enabled && memorySettings.maxTokens > 0,
     })
@@ -246,7 +244,11 @@ export async function injectMemoryAndSkills({
 
       const memories = await retrieveMemories(
         memoryOwnerId,
-        toMemoryRetrievalConfig(memorySettings, { query: lastUserQuery })
+        toMemoryRetrievalConfig(memorySettings, {
+          query: lastUserQuery,
+          projectId: projectContext?.projectId,
+          workspaceRoot: projectContext?.workspaceRoot,
+        })
       );
       if (memories.length > 0) {
         const injected = injectMemory(
@@ -273,7 +275,7 @@ export async function injectMemoryAndSkills({
     }
   }
 
-  if (memoryOwnerId && memorySettings?.enabled && body.stream !== true) {
+  if (memoryOwnerId && memorySettings?.enabled && body.stream !== true && supportsToolCalling) {
     // Server-side builtin memory tools (memory_save/update/search/delete) are
     // executed by the gateway's tool-call interception, which runs only on the
     // non-stream path. Stream clients (opencode etc.) execute tools client-side,
@@ -290,9 +292,8 @@ export async function injectMemoryAndSkills({
         return [];
       })
     );
-    const newMemoryTools = shapeInjectedTools(
-      buildMemoryToolsForProvider(getSkillsProviderForFormat(sourceFormat)),
-      sourceFormat
+    const newMemoryTools = buildMemoryToolsForProvider(
+      getSkillsProviderForFormat(sourceFormat)
     ).filter((tool) => {
       const record = tool as Record<string, unknown>;
       const name = (record.function as Record<string, unknown> | undefined)?.name ?? record.name;
@@ -321,7 +322,12 @@ export async function injectMemoryAndSkills({
     }
   }
 
-  if (memoryOwnerId && memorySettings?.skillsEnabled && body.stream !== true) {
+  if (
+    memoryOwnerId &&
+    memorySettings?.skillsEnabled &&
+    body.stream !== true &&
+    supportsToolCalling
+  ) {
     // Ensure the registry cache is warm before listing: on a cold/fresh
     // process skills that exist only in the DB would be missed (false
     // negative -> silent skip). loadFromDatabase() is a no-op when the cache
@@ -330,44 +336,27 @@ export async function injectMemoryAndSkills({
     // Memory builtins and registered Skills are only executed by the
     // non-streaming server-owned tool loop; stream clients execute tools
     // client-side, so we skip injection for stream requests.
-    let skillsLoaded = true;
-    try {
-      await skillRegistry.loadFromDatabase(memoryOwnerId);
-    } catch (skillsErr) {
-      // Skills are optional extras: a failed load (one corrupt row) must not fail the request.
-      // The registry may still hold an earlier load's entries (a removed or changed skill), so
-      // this request injects no custom skill; client and memory tools are left as they are.
-      skillsLoaded = false;
-      log?.debug?.(
-        "SKILLS",
-        `Skills load skipped: ${skillsErr instanceof Error ? skillsErr.message : String(skillsErr)}`
-      );
-    }
+    await skillRegistry.loadFromDatabase(memoryOwnerId);
     const existingTools = Array.isArray(body.tools) ? body.tools : [];
-    const { tools: mergedTools, injectedNames } = !skillsLoaded
-      ? { tools: existingTools, injectedNames: [] as string[] }
-      : injectSkillsWithMetadata({
-          provider: getSkillsProviderForFormat(sourceFormat),
-          existingTools,
-          apiKeyId: memoryOwnerId,
-          model: typeof effectiveModel === "string" ? effectiveModel : undefined,
-          sourceFormat,
-          targetFormat,
-          backgroundReason,
-          messages: Array.isArray(body.messages)
-            ? body.messages
-            : Array.isArray(body.input)
-              ? body.input
-              : undefined,
-        });
+    const { tools: mergedTools, injectedNames } = injectSkillsWithMetadata({
+      provider: getSkillsProviderForFormat(sourceFormat),
+      existingTools,
+      apiKeyId: memoryOwnerId,
+      model: typeof effectiveModel === "string" ? effectiveModel : undefined,
+      sourceFormat,
+      targetFormat,
+      backgroundReason,
+      messages: Array.isArray(body.messages)
+        ? body.messages
+        : Array.isArray(body.input)
+          ? body.input
+          : undefined,
+    });
 
     if (mergedTools.length > existingTools.length) {
       body = {
         ...body,
-        // Only the injected skills are reshaped; the client's tools keep their own form.
-        tools: mergedTools.map((tool) =>
-          existingTools.includes(tool) ? tool : shapeInjectedTools([tool], sourceFormat)[0]
-        ),
+        tools: mergedTools,
       };
       injectedCustomSkillNames.push(...injectedNames);
       log?.debug?.("SKILLS", `Injected ${mergedTools.length - existingTools.length} skills`);
