@@ -22,10 +22,7 @@ import {
   type CallLogFilter,
 } from "./callLogQuery";
 import { getPricingForModel } from "../db/settings/pricing";
-import {
-  readCacheWriteUsage,
-  storedCacheWriteUsage,
-} from "@omniroute/open-sse/utils/cacheWriteUsage.ts";
+import { readCacheWriteUsage } from "@omniroute/open-sse/utils/cacheWriteUsage.ts";
 import { estimateApiEquivalentCacheWrite } from "./cacheWriteEstimate";
 import { failPendingCallLogDetail, publishPendingCallLogDetail } from "../db/callLogDetails";
 import { applyNodePrefix, resolveProviderDisplay } from "./callLogDisplay";
@@ -49,6 +46,7 @@ import {
   getLoggedInputTokens,
   getLoggedOutputTokens,
   getPromptCacheReadTokensOrNull,
+  getPromptCacheCreationTokensOrNull,
   getReasoningTokensOrNull,
   getObservedReasoning,
 } from "./tokenAccounting";
@@ -62,15 +60,9 @@ import {
   parseStoredPayload,
   protectErrorPayloadForLog,
   protectPayloadForLog,
-  protectRequestBodyForLog,
 } from "../logPayloads";
 import { pickDisplayValue } from "@/shared/utils/maskEmail";
-import {
-  getCallLogsDir,
-  hasRoomForCallLogArtifact,
-  type CallLogArtifact,
-  type CallLogDetailState,
-} from "./callLogArtifacts";
+import { getCallLogsDir, type CallLogArtifact, type CallLogDetailState } from "./callLogArtifacts";
 import { closeCallLogArtifactWriter, writeCallArtifactAsync } from "./callLogArtifactWriter";
 import { isWriteLockError, scheduleWriteRetry } from "./usageWriteRetry";
 import {
@@ -134,11 +126,6 @@ type CallLogSummaryRow = {
   tokens_out: number | null;
   tokens_cache_read: number | null;
   tokens_cache_creation: number | null;
-  tokens_cache_creation_5m?: number | null;
-  tokens_cache_creation_1h?: number | null;
-  cache_creation_tier_status?: string | null;
-  cache_write_cost_usd?: number | null;
-  cache_write_priced_tokens?: number | null;
   tokens_reasoning: number | null;
   tokens_compressed: number | null;
   reasoning_source?: string | null;
@@ -488,23 +475,12 @@ function mapSummaryRow(row: CallLogSummaryRow) {
       compressed: row.tokens_compressed != null ? toNumber(row.tokens_compressed) : null,
     },
     cacheSource: row.cache_source || "upstream",
-    cacheWriteUsage: storedCacheWriteUsage(
-      row.tokens_cache_creation,
-      row.tokens_cache_creation_5m,
-      row.tokens_cache_creation_1h,
-      row.cache_creation_tier_status
-    ),
-    cacheWriteEstimate: {
-      knownTierCostUsd: row.cache_write_cost_usd ?? null,
-      pricedTokens: row.cache_write_priced_tokens ?? 0,
-      source: "api-equivalent-estimate" as const,
-    },
     // #6187/#13965: observed reasoning (source + CHARACTER count, never tokens) so the
     // detail view can tell "reasoned but not metered" apart from "did not reason".
     reasoningSource: row.reasoning_source ?? null,
     reasoningChars: row.reasoning_chars != null ? toNumber(row.reasoning_chars) : null,
     hasContent: row.has_content ?? null,
-    ...usageEvidence.storedUsageEvidence(row),
+    usageProvenance: row.usage_provenance ?? null,
     requestType: row.request_type,
     sourceFormat: row.source_format,
     targetFormat: row.target_format,
@@ -623,7 +599,7 @@ async function buildCallLogRow(entry: any, metadataOnly = false): Promise<Prepar
     : entry.connectionId || contextConnectionId || null;
   const noLogEnabled = Boolean(entry.noLog) || (apiKeyId ? isNoLog(apiKeyId) : false);
 
-  const protectedRequestBody = noLogEnabled ? null : protectRequestBodyForLog(entry.requestBody);
+  const protectedRequestBody = noLogEnabled ? null : protectPayloadForLog(entry.requestBody);
   const responseStatus = Number(entry.status);
   const failedResponse = Number.isFinite(responseStatus) && responseStatus >= 400;
   const protectedResponseBody = noLogEnabled
@@ -730,6 +706,9 @@ async function buildCallLogRow(entry: any, metadataOnly = false): Promise<Prepar
   const errorType = toStoredErrorType(
     classifyCallLogError(entry.status, entry.error, entry.provider)
   );
+  // Rendered-content presence plus usage provenance: success-only, additive,
+  // nullable. A 2xx is a success even with token counts at zero, so the
+  // success bound is 200-299 (not <400).
   const numericStatus = Number(entry.status);
   const isSuccess = Number.isFinite(numericStatus) && numericStatus >= 200 && numericStatus < 300;
   const clientVisibleBody =
@@ -749,13 +728,13 @@ async function buildCallLogRow(entry: any, metadataOnly = false): Promise<Prepar
         isSuccess,
       });
   const cacheWriteUsage = readCacheWriteUsage(entry.tokens);
-  let cacheWriteEstimate = estimateApiEquivalentCacheWrite(null, cacheWriteUsage, {
+  const _cacheWriteEstimate = estimateApiEquivalentCacheWrite(null, cacheWriteUsage, {
     provider: rawProvider,
     model: entry.model || "",
   });
   if (cacheWriteUsage.fiveMinute !== null || cacheWriteUsage.oneHour !== null) {
     try {
-      cacheWriteEstimate = estimateApiEquivalentCacheWrite(
+      const _cacheWriteEstimate = estimateApiEquivalentCacheWrite(
         await getPricingForModel(rawProvider, entry.model || ""),
         cacheWriteUsage,
         {
@@ -788,12 +767,7 @@ async function buildCallLogRow(entry: any, metadataOnly = false): Promise<Prepar
     tokensIn: toNumber(getLoggedInputTokens(entry.tokens)),
     tokensOut: toNumber(getLoggedOutputTokens(entry.tokens)),
     tokensCacheRead: getPromptCacheReadTokensOrNull(entry.tokens),
-    tokensCacheCreation: cacheWriteUsage.total,
-    tokensCacheCreation5m: cacheWriteUsage.fiveMinute,
-    tokensCacheCreation1h: cacheWriteUsage.oneHour,
-    cacheCreationTierStatus: cacheWriteUsage.status,
-    cacheWriteCostUsd: cacheWriteEstimate.knownTierCostUsd,
-    cacheWritePricedTokens: cacheWriteEstimate.pricedTokens,
+    tokensCacheCreation: getPromptCacheCreationTokensOrNull(entry.tokens),
     tokensReasoning,
     reasoningSource: reasoningObservation.source,
     reasoningChars: reasoningObservation.chars,
@@ -874,6 +848,25 @@ async function buildCallLogRow(entry: any, metadataOnly = false): Promise<Prepar
   const detailState: CallLogDetailState = detailExpected ? "pending" : "none";
   const detailPendingUntil = detailExpected ? Date.now() + 5 * 60_000 : null;
 
+  // Workspace linkage (migration 232): extract the originating workspace root
+  // from request headers/body, auto-register newly observed workspaces, and backfill
+  // any prior rows left with NULL project_id. Best-effort and additive — never blocks
+  // request processing or breaks legacy rows.
+  let workspaceRoot: string | null = null;
+  let projectId: string | null = null;
+  try {
+    const { resolveWorkspaceLinker } = await import("./workspaceLinker");
+    const linked = resolveWorkspaceLinker({
+      headers: entry.headers ?? null,
+      body: entry.body ?? entry.requestBody ?? null,
+      sessionTag: entry.sessionTag ?? null,
+    });
+    workspaceRoot = linked.workspaceRoot;
+    projectId = linked.projectId;
+  } catch {
+    // Best-effort workspace association — never block the request on this.
+  }
+
   const insertParams = {
     ...logEntry,
     usageEvidence: metadataOnly ? null : usageEvidence.serializeUsageEvidence(entry.tokens),
@@ -900,6 +893,8 @@ async function buildCallLogRow(entry: any, metadataOnly = false): Promise<Prepar
       : {}),
     hasPipelineDetails: protectedPipelinePayloads ? 1 : 0,
     requestSummary,
+    workspaceRoot,
+    projectId,
   };
   return {
     metadataOnly,
@@ -933,6 +928,15 @@ function insertCallLogRow(prepared: PreparedCallLogRow): void {
   const quotaParam = prepared.hasQuotaColumns
     ? ", @quotaId, @quotaWindow, @retryDelayMs, @resetAt"
     : "";
+  // Workspace linkage (migration 232) — additive, nullable, defaults to NULL.
+  // Persisted when the request carries a workspace root / project id so per-project
+  // analytics can scope call_logs without rewriting existing rows.
+  const hasWorkspaceCol = hasCallLogsColumn("workspace_root");
+  const hasProjectIdCol = hasCallLogsColumn("project_id");
+  const workspaceCol = hasWorkspaceCol ? ", workspace_root" : "";
+  const workspaceParam = hasWorkspaceCol ? ", @workspaceRoot" : "";
+  const projectIdCol = hasProjectIdCol ? ", project_id" : "";
+  const projectIdParam = hasProjectIdCol ? ", @projectId" : "";
   const insertStmt = db.prepare(
     `
       INSERT INTO call_logs (
@@ -940,8 +944,6 @@ function insertCallLogRow(prepared: PreparedCallLogRow): void {
         account, connection_id, duration, ttft_ms, generation_ms, max_output_gap_ms,
         tokens_in, tokens_out,
         tokens_cache_read, tokens_cache_creation, tokens_reasoning, tokens_compressed,
-        tokens_cache_creation_5m, tokens_cache_creation_1h, cache_creation_tier_status,
-        cache_write_cost_usd, cache_write_priced_tokens,
         reasoning_source, reasoning_chars,
         reasoning_duration_ms, reasoning_effort_requested, reasoning_effort_upstream,
         reasoning_encrypted,
@@ -951,15 +953,13 @@ function insertCallLogRow(prepared: PreparedCallLogRow): void {
         has_request_body, has_response_body, has_pipeline_details, request_summary,
         correlation_id, model_pinned, session_tag, client_session_id, response_id, error_type,
         video_content_removed, has_content, usage_provenance, usage_evidence,
-        added_wait_ms, added_wait_cause, queue_wait_ms, buyer_cost_micro, context_token_counts${resilienceCol}${quotaCol}
+        added_wait_ms, added_wait_cause, queue_wait_ms, buyer_cost_micro, context_token_counts${resilienceCol}${quotaCol}${workspaceCol}${projectIdCol}
       )
       VALUES (
         @id, @timestamp, @method, @path, @status, @model, @requestedModel, @provider,
         @account, @connectionId, @duration, @ttftMs, @generationMs, @maxOutputGapMs,
         @tokensIn, @tokensOut,
         @tokensCacheRead, @tokensCacheCreation, @tokensReasoning, @tokensCompressed,
-        @tokensCacheCreation5m, @tokensCacheCreation1h, @cacheCreationTierStatus,
-        @cacheWriteCostUsd, @cacheWritePricedTokens,
         @reasoningSource, @reasoningChars,
         @reasoningDurationMs, @reasoningEffortRequested, @reasoningEffortUpstream,
         @reasoningEncrypted,
@@ -969,7 +969,7 @@ function insertCallLogRow(prepared: PreparedCallLogRow): void {
         @hasRequestBody, @hasResponseBody, @hasPipelineDetails, @requestSummary,
         @correlationId, @modelPinned, @sessionTag, @clientSessionId, @responseId, @errorType,
         @videoContentRemoved, @hasContent, @usageProvenance, @usageEvidence,
-        @addedWaitMs, @addedWaitCause, @queueWaitMs, @buyerCostMicro, @contextTokenCounts${resilienceParam}${quotaParam}
+        @addedWaitMs, @addedWaitCause, @queueWaitMs, @buyerCostMicro, @contextTokenCounts${resilienceParam}${quotaParam}${workspaceParam}${projectIdParam}
       )
     `
   );
@@ -996,17 +996,12 @@ async function publishCallLogDetail(prepared: PreparedCallLogRow): Promise<void>
   const { db, logEntry, buildDetailArtifact } = prepared;
   if (buildDetailArtifact) {
     const id = String(logEntry.id);
-    let published = false;
     try {
-      // A skipped write ends like a failed one: detail_state "missing" (see finally below).
-      const artifactResult = hasRoomForCallLogArtifact()
-        ? await writeCallArtifactAsync(buildDetailArtifact())
-        : null;
-      if (artifactResult) published = publishPendingCallLogDetail(db, id, artifactResult);
+      const artifactResult = await writeCallArtifactAsync(buildDetailArtifact());
+      if (artifactResult) publishPendingCallLogDetail(db, id, artifactResult);
     } finally {
-      // A null result, a thrown write or a publish that lost its pending window must not strand
-      // the export cursor. A successful publish already left 'pending', so it needs no UPDATE.
-      if (!published) failPendingCallLogDetail(db, id);
+      // A null result or a thrown write must not strand the export cursor.
+      failPendingCallLogDetail(db, id);
     }
   }
 
@@ -1029,13 +1024,13 @@ function observeMediaCallLog(entry: { path?: string; status: number; requestType
 
 export function saveCallLog(entry: any, metadataOnly = false): Promise<void> {
   // Usage is also needed by the live dashboard when disk history is disabled.
+  // Retain only counters, never the request/response bodies from this entry.
   if (!metadataOnly && entry?.tokens && typeof entry.tokens === "object") {
     updateRequestTokensById(entry.pendingRequestId ?? entry.id, {
-      ...usageEvidence.liveUsageEvidence(entry.tokens, entry.usageEstimated === true),
       in: getLoggedInputTokens(entry.tokens),
       out: getLoggedOutputTokens(entry.tokens),
       cacheRead: getPromptCacheReadTokensOrNull(entry.tokens),
-      cacheCreation: readCacheWriteUsage(entry.tokens).total,
+      cacheCreation: getPromptCacheCreationTokensOrNull(entry.tokens),
       reasoning: getReasoningTokensOrNull(entry.tokens),
       compressed: typeof entry.tokensCompressed === "number" ? entry.tokensCompressed : null,
     });

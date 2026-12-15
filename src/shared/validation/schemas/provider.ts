@@ -7,7 +7,6 @@ import {
 } from "@/shared/constants/modelSupportedEndpoints";
 import { providerAllowsOptionalApiKey, resolveProviderId } from "@/shared/constants/providers";
 import {
-  compatibleQuotaPathSchema,
   connectionMediaKindSchema,
   validateProviderSpecificData,
 } from "@/shared/validation/providerSpecificData";
@@ -25,7 +24,6 @@ import {
   customHeadersSchema,
 } from "./misc.ts";
 import { isValidProviderIconUrl } from "@/shared/validation/iconUrl";
-import { customJsonConfigSchema } from "@omniroute/open-sse/utils/customJson.ts";
 import { THINKING_REPLAY_MODES } from "@/shared/constants/modelCompat";
 import { modelRequestDefaultsSchema } from "@omniroute/open-sse/config/modelRequestDefaults";
 import { SYSTEM_ONE_NODE_ALIAS, SYSTEM_ONE_NODE_TYPE } from "@/shared/constants/systemOneProvider";
@@ -477,7 +475,6 @@ function addSystemOneNodeIssues(
     });
   }
 }
-
 export const createProviderNodeSchema = z
   .object({
     // #6874: name/prefix are required in general, but a `preset` (e.g.
@@ -493,7 +490,6 @@ export const createProviderNodeSchema = z
         "audio-transcriptions",
         "audio-speech",
         "images-generations",
-        "custom-json",
       ])
       .optional(),
     baseUrl: z.string().trim().min(1).optional(),
@@ -511,8 +507,6 @@ export const createProviderNodeSchema = z
     // isValidProviderIconUrl (2000 chars for http(s), 256 KiB for data:image).
     iconUrl: providerNodeIconUrlSchema,
     customHeaders: customHeadersSchema,
-    // Custom JSON API node config (apiType "custom-json"): request template + response path.
-    customJson: customJsonConfigSchema.optional(),
     dailyQuotaResetTimezone: dailyQuotaResetTimezoneSchema,
     dailyQuotaResetHour: dailyQuotaResetHourSchema,
     providerIdSuffix: providerIdSuffixSchema,
@@ -607,7 +601,6 @@ export const updateProviderNodeSchema = z
         "audio-transcriptions",
         "audio-speech",
         "images-generations",
-        "custom-json",
       ])
       .optional(),
     baseUrl: z.string().trim().min(1, "Base URL is required"),
@@ -617,14 +610,8 @@ export const updateProviderNodeSchema = z
     // clears a previously stored custom icon.
     iconUrl: providerNodeIconUrlSchema,
     customHeaders: customHeadersSchema,
-    customJson: customJsonConfigSchema.optional(),
     dailyQuotaResetTimezone: dailyQuotaResetTimezoneSchema,
     dailyQuotaResetHour: dailyQuotaResetHourSchema,
-    // "Quota check" toggle for compatible nodes: written to the node's connections as a
-    // standard-credits `quotaEndpoint` (src/shared/utils/compatibleQuotaCheck.ts).
-    quotaCheck: z
-      .object({ enabled: z.boolean(), path: compatibleQuotaPathSchema.optional() })
-      .optional(),
   })
   .superRefine((value, ctx) => {
     // Reserved-prefix guard (tokenrouter bug) — same rationale as the guard in
@@ -653,14 +640,11 @@ export const providerNodeValidateSchema = z.object({
       "audio-transcriptions",
       "audio-speech",
       "images-generations",
-      "custom-json",
     ])
     .optional(),
   chatPath: z.string().trim().startsWith("/").max(500).optional().or(z.literal("")),
   modelsPath: z.string().trim().startsWith("/").max(500).optional().or(z.literal("")),
   modelId: z.string().trim().max(200).optional().or(z.literal("")),
-  customJson: customJsonConfigSchema.optional(),
-  customHeaders: customHeadersSchema,
 });
 
 // rate-limit override numeric fields must reject operator intent loss.
@@ -777,6 +761,9 @@ export const updateProviderConnectionSchema = z
         newSessionMaxConcurrent: rateLimitOverrideNumber(10_000).optional(),
         maxWaitMs: rateLimitOverrideNumber(120_000).optional(),
         executionMaxWaitMs: rateLimitOverrideNumber(600_000).optional(),
+        request_timeout_ms: rateLimitOverrideNumber(3_600_000).optional(),
+        connect_timeout_ms: rateLimitOverrideNumber(3_600_000).optional(),
+        read_timeout_ms: rateLimitOverrideNumber(3_600_000).optional(),
         modelConcurrency: modelConcurrencyMap(),
       })
       .partial()
@@ -935,7 +922,6 @@ export const validateProviderApiKeySchema = z
     connectorName: z.string().trim().max(200).optional(),
     // Command Code per-connection Zero Data Retention: probe with `x-cmd-zdr: 1`.
     zdrEnabled: z.boolean().optional(),
-    accountId: z.string().trim().max(200).optional(),
   })
   .superRefine((data, ctx) => {
     if (data.projectId !== undefined) {

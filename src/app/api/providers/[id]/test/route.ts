@@ -3,6 +3,10 @@ import { testRosebudAccount } from "./rosebudConnectionTest";
 import { isKimiCoding } from "@omniroute/open-sse/services/kimiConcurrency.ts";
 import { sanitizeErrorMessage } from "@omniroute/open-sse/utils/error.ts";
 import { NextResponse } from "next/server";
+import {
+  checkCloudQuotaGate,
+  buildLocalProbeResponse,
+} from "@omniroute/open-sse/services/cloudQuotaGate.ts";
 import { z } from "zod";
 import { isValidationFailure, validateBody } from "@/shared/validation/helpers";
 import { getCachedProviderConnectionById } from "@/lib/db/readCache";
@@ -536,7 +540,18 @@ export async function testOAuthConnection(
     // upstream returns 400 (auth ok) instead of 405/415.
     if (config.body && !builtProbe) fetchInit.body = config.body;
     if (builtProbe?.body) fetchInit.body = builtProbe.body;
-    const res = await fetchProbe(url, fetchInit);
+    const isClaudeWeb = connection?.provider === "claude-web";
+    let res: Response;
+    if (isClaudeWeb) {
+      const gate = checkCloudQuotaGate("claude-web", "connection-test", {
+        isAutomatedProbe: false,
+      });
+      res = gate.allowed
+        ? await fetchProbe(url, fetchInit)
+        : buildLocalProbeResponse("claude-web", "connection-test", false);
+    } else {
+      res = await fetchProbe(url, fetchInit);
+    }
 
     // Some providers (Antigravity family) reject a stale access token with 400
     // instead of 401/403. If the token has not been refreshed yet and the
@@ -585,7 +600,16 @@ export async function testOAuthConnection(
         else if (builtProbe?.body) retryInit.body = builtProbe.body;
         let retryRes: Response;
         try {
-          retryRes = await fetchProbe(retryUrl, retryInit);
+          if (isClaudeWeb) {
+            const retryGate = checkCloudQuotaGate("claude-web", "connection-test", {
+              isAutomatedProbe: false,
+            });
+            retryRes = retryGate.allowed
+              ? await fetchProbe(retryUrl, retryInit)
+              : buildLocalProbeResponse("claude-web", "connection-test", false);
+          } else {
+            retryRes = await fetchProbe(retryUrl, retryInit);
+          }
         } catch {
           // Network failure on the retry: the refresh itself succeeded and
           // is persisted — report it as a (recoverable) upstream error with
@@ -762,7 +786,16 @@ export async function testOAuthConnection(
         };
         if (builtProbe?.body) retryInit.body = builtProbe.body;
         else if (config.body) retryInit.body = config.body;
-        const retryRes = await fetchProbe(url, retryInit);
+        const retryRes = await (isClaudeWeb
+          ? (() => {
+              const g = checkCloudQuotaGate("claude-web", "connection-test", {
+                isAutomatedProbe: false,
+              });
+              return g.allowed
+                ? fetchProbe(url, retryInit)
+                : Promise.resolve(buildLocalProbeResponse("claude-web", "connection-test", false));
+            })()
+          : fetchProbe(url, retryInit));
 
         const retryInconclusiveBody =
           Array.isArray(config.inconclusiveStatuses) &&
@@ -1365,10 +1398,16 @@ async function runConnectionTest(
   try {
     const hideLogs = await shouldHideLogs();
     if (!hideLogs) {
+      // Gracefully map local CLI uninstalled to 503 instead of 401
+      const isCliUninstalled =
+        !result.valid &&
+        typeof result.error === "string" &&
+        result.error.includes("Local CLI runtime is not installed");
+
       saveCallLog({
         method: "POST",
         path: "/api/providers/test",
-        status: result.valid ? 200 : result.statusCode || 401,
+        status: result.valid ? 200 : isCliUninstalled ? 503 : result.statusCode || 401,
         model: "connection-test",
         provider,
         connectionId,
