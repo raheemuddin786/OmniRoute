@@ -34,6 +34,39 @@ import {
   getVisionBridgeConfig,
   isVisionBridgeForcedModel,
 } from "@/shared/constants/visionBridgeDefaults";
+import { isTextOnlyChatTransport } from "@/shared/constants/visionModels";
+import { EMBEDDING_PROVIDERS } from "@omniroute/open-sse/config/embeddingRegistry";
+import { RERANK_PROVIDERS } from "@omniroute/open-sse/config/rerankRegistry";
+
+const NON_CHAT_MODALITY_MODEL_IDS: Set<string> = (() => {
+  const ids = new Set<string>();
+  for (const prov of Object.values(EMBEDDING_PROVIDERS)) {
+    for (const m of prov.models ?? []) {
+      if (m.id) ids.add(m.id.toLowerCase());
+    }
+  }
+  for (const prov of Object.values(RERANK_PROVIDERS) as Array<{
+    models?: Array<{ id?: string }>;
+  }>) {
+    for (const m of prov.models ?? []) {
+      if (m.id) ids.add(m.id.toLowerCase());
+    }
+  }
+  return ids;
+})();
+
+/** Embedding and reranker models registered in embeddingRegistry/rerankRegistry must not enter the vision bridge. */
+export function isNonChatModalityModel(providerOrModel: string | null | undefined): boolean {
+  if (!providerOrModel) return false;
+  const raw = String(providerOrModel).trim().toLowerCase();
+  if (NON_CHAT_MODALITY_MODEL_IDS.has(raw)) return true;
+  const slashIdx = raw.indexOf("/");
+  if (slashIdx !== -1) {
+    const withoutProvider = raw.slice(slashIdx + 1);
+    if (NON_CHAT_MODALITY_MODEL_IDS.has(withoutProvider)) return true;
+  }
+  return false;
+}
 import { resolveVisionBridgeRuntimeSettings } from "@/shared/constants/modalityBridgeDefaults";
 import { getBestVisionModel } from "./visionBridgeRouter";
 import { bridgeCacheKey, getSharedBridgeCacheFor } from "./modalityBridge/bridgeCache";
@@ -339,9 +372,19 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
       return { block: false };
     }
 
+    if (isNonChatModalityModel(model)) {
+      return undefined;
+    }
+
     // Auto routes can contain text-only models. Resolve the scoped bridge target
     // before deciding whether the request can keep its images.
     const isAuto = isBuiltInAutoRoute(model);
+    const isSpb =
+      model === "auto/spb" ||
+      model === "auto/smart-proxy-bridge" ||
+      model === "spb" ||
+      Boolean((payload as Record<string, unknown>)?._spbActive) ||
+      Boolean((payload as Record<string, unknown>)?._spbDecision);
 
     // Declare before the conditional so they're available to the rest of preCall
     let forceVisionBridge = false;
@@ -353,8 +396,8 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
     let requestedModelVision: boolean | null = null;
     let bareResolvedTargetModel: string | null = null;
 
-    if (!isAuto) {
-      forceVisionBridge = isVisionBridgeForcedModel(model);
+    if (!isAuto && !isSpb) {
+      forceVisionBridge = isVisionBridgeForcedModel(model) || isTextOnlyChatTransport(model);
 
       // 4. Check if model supports vision
       const capabilities = getResolvedModelCapabilities(model);
@@ -413,9 +456,47 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
         // Combo mapping found — fall through to process images
       }
     }
-    // For auto models (isAuto=true), force remains false and combo decision
-    // remains undefined, which makes the reroute check on line ~189 treat it
-    // like a non-combo model — exactly what we want: reroute to a vision model.
+
+    if (isAuto || isSpb) {
+      const spbSelected = (payload as Record<string, unknown>)?._spbDecision as
+        { selectedModel?: string } | undefined;
+      if (spbSelected?.selectedModel) {
+        const caps = getResolvedModelCapabilities(spbSelected.selectedModel);
+        if (caps?.supportsVision === true) {
+          comboVisionBridgeDecision = "skip";
+        }
+      }
+
+      if (!comboVisionBridgeDecision) {
+        // Check whether configured tier models (e.g. SPB resilient or apex tier) define vision support
+        try {
+          const { getTierConfig } = await import("@omniroute/open-sse/services/tierResolver.ts");
+          const tierConfig = getTierConfig();
+          const tierCandidates = [
+            ...(tierConfig?.tierModels?.resilient || []),
+            ...(tierConfig?.tierModels?.apex || []),
+            ...(tierConfig?.tierModels?.local || []),
+          ];
+          for (const candidate of tierCandidates) {
+            const decision = await getComboVisionBridgeDecision(candidate);
+            if (decision === "skip" || decision === "process") {
+              comboVisionBridgeDecision = decision;
+              break;
+            }
+            const caps = getResolvedModelCapabilities(candidate);
+            if (caps?.supportsVision === true) {
+              comboVisionBridgeDecision = "skip";
+              break;
+            }
+          }
+        } catch {}
+      }
+
+      if (comboVisionBridgeDecision === "skip") {
+        context.log?.debug?.("VISION_BRIDGE", "Skipping: auto tier models support vision natively");
+        return { block: false };
+      }
+    }
 
     // 5. Get body and normalize Chat Completions `messages` vs Responses `input`.
     // Both containers carry role/content items and are supported by the shared
@@ -452,6 +533,14 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
     // per-request deep scan of every message content part.
     const runtime = resolveVisionBridgeRuntimeSettings(settings);
     if (!runtime.enabled) {
+      if (forceVisionBridge) {
+        return {
+          block: true,
+          message:
+            "Vision bridge is disabled and requested model does not support image attachments",
+          meta: { reason: "vision_bridge_disabled", requestedModel: model },
+        };
+      }
       return { block: false };
     }
 
@@ -542,13 +631,14 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
       );
     }
     const rerouteEligible =
-      runtime.mode === "reroute" ||
-      rerouteTextOnly ||
-      (!bareIdUnknownVision &&
-        (comboVisionBridgeDecision === "not-combo" ||
-          comboVisionBridgeDecision === "no-vision" ||
-          isAuto) &&
-        !forceVisionBridge);
+      !isSpb &&
+      (runtime.mode === "reroute" ||
+        rerouteTextOnly ||
+        (!bareIdUnknownVision &&
+          (comboVisionBridgeDecision === "not-combo" ||
+            comboVisionBridgeDecision === "no-vision" ||
+            (isAuto && !comboVisionBridgeDecision)) &&
+          !forceVisionBridge));
     // Forced modes short-circuit BEFORE the auto heuristic (#6640/#7204 untouched):
     // - "describe" skips the whole reroute block → straight to the describe path.
     // - "reroute" skips only the keep-credentialed-model guard; the reroute-target
@@ -810,6 +900,7 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
       (requestedModelVision === false || forceVisionBridge) &&
       comboVisionBridgeDecision !== "skip";
     const noVisionCombo = comboVisionBridgeDecision === "no-vision";
+    let stubbedImageCount = 0;
     if (
       confirmedTextOnlyDirectTarget ||
       noVisionCombo ||
@@ -821,6 +912,7 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
         if (descriptions[i] == null) {
           descriptions[i] =
             `[Image ${i + 1}]: (unavailable — no vision-capable provider connected)`;
+          stubbedImageCount += 1;
         }
       }
     }
@@ -841,6 +933,12 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
         descriptions: descriptions.map((d, i) => d ?? `[Image ${i + 1}]: (unavailable)`),
         processingTimeMs: processingTime,
         visionModel: describeModel,
+        ...(stubbedImageCount > 0
+          ? {
+              gatewayWarning: `Vision bridge replaced ${stubbedImageCount} image(s) with unavailable placeholder(s) because no vision-capable provider is connected.`,
+              stubbedImageCount,
+            }
+          : {}),
       },
     };
   }
