@@ -507,14 +507,20 @@ export function resolveTierCandidateModels(
     try {
       const getDbInstance = lazyRequire("../../src/lib/db/core").getDbInstance;
       const db = getDbInstance();
+      const activeConnRows = db
+        .prepare("SELECT id FROM provider_connections WHERE is_active = 1")
+        .all() as Array<{ id?: string }>;
+      const activeConnIds = new Set(activeConnRows.map((r) => r.id).filter(Boolean));
       const syncedRows = db
         .prepare("SELECT key, value FROM key_value WHERE namespace = 'syncedAvailableModels'")
         .all();
 
       for (const row of syncedRows) {
         if (!row.key || !row.value) continue;
-        const provider = row.key.split(":")[0].toLowerCase().trim();
+        const [rawProvider, connId] = row.key.split(":");
+        const provider = rawProvider.toLowerCase().trim();
         if (!selectedProvSet.has(provider)) continue;
+        if (connId && activeConnIds.size > 0 && !activeConnIds.has(connId)) continue;
 
         let list: Array<{ id?: string; name?: string }> = [];
         try {
@@ -554,8 +560,50 @@ export function resolveTierCandidateModels(
   const effectiveConfiguredModels =
     dynamicProviderModels.length > 0 ? dynamicProviderModels : configuredModels;
 
+  // Filter static freeModels against syncedAvailableModels when a provider has synced rows
+  const syncedByProvider = new Map<string, Set<string>>();
+  try {
+    const getDbInstance = lazyRequire("../../src/lib/db/core").getDbInstance;
+    const db = getDbInstance();
+    const activeConnRows = db
+      .prepare("SELECT id FROM provider_connections WHERE is_active = 1")
+      .all() as Array<{ id?: string }>;
+    const activeConnIds = new Set(activeConnRows.map((r) => r.id).filter(Boolean));
+    const syncedRows = db
+      .prepare("SELECT key, value FROM key_value WHERE namespace = 'syncedAvailableModels'")
+      .all() as Array<{ key?: string; value?: string }>;
+    for (const row of syncedRows) {
+      if (!row.key || !row.value) continue;
+      const [rawProvider, connId] = row.key.split(":");
+      const prov = rawProvider.toLowerCase().trim();
+      if (connId && activeConnIds.size > 0 && !activeConnIds.has(connId)) continue;
+      try {
+        const list = JSON.parse(row.value) as Array<{ id?: string }>;
+        const set = syncedByProvider.get(prov) ?? new Set<string>();
+        for (const item of list) {
+          if (item.id) set.add(item.id);
+        }
+        syncedByProvider.set(prov, set);
+      } catch {
+        // ignore malformed row
+      }
+    }
+  } catch {
+    // fail open if DB unavailable
+  }
+
   const freeModels = discoverAvailableFreeTierModels()
     .filter((m) => m.tier === tierKey)
+    .filter((m) => {
+      const liveSet = syncedByProvider.get(m.provider.toLowerCase());
+      if (liveSet && liveSet.size > 0 && !liveSet.has(m.model)) {
+        console.warn(
+          `[SPB] Dropping stale static free model ${m.provider}/${m.model} (not in active syncedAvailableModels)`
+        );
+        return false;
+      }
+      return true;
+    })
     .map((m) => `${m.provider}/${m.model}`);
 
   if (tierMode === "user") {
