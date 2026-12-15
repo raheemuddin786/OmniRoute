@@ -1751,40 +1751,52 @@ async function handleChatImplementation(
       // Fallback: If no custom model is configured in the tier, resolve candidates dynamically
       // from free tier models or dynamic provider mapping (e.g. resolveVirtualTierModels)
       if (!selectedTarget) {
+        let dynamicCandidates: string[] = [];
         try {
-          const dynamicCandidates = resolveVirtualTierModels(activeTier);
-          if (dynamicCandidates.length > 0) {
-            log.info(
-              "SPB",
-              `SPB-IR Dynamic Dispatch: ${modelStr} → combo spb:${activeTier} (${dynamicCandidates.length} candidates, phase=${spbDecision?.intent?.taskPhase || "DEFAULT"})`
-            );
-            return handleComboChat({
-              body: { ...body, _spbActive: true, _spbDecision: spbDecision },
-              combo: {
-                name: `spb:${activeTier}`,
-                strategy: "priority",
-                models: dynamicCandidates,
-              },
-              handleSingleModel: (
-                targetBody: Record<string, unknown>,
-                targetModel: string,
-                targetOptions?: Record<string, unknown>
-              ) =>
-                handleSingleModelChat({
-                  ...chatParams,
-                  body: targetBody,
-                  modelStr: targetModel,
+          dynamicCandidates = resolveVirtualTierModels(activeTier);
+        } catch (err) {
+          log.error(
+            "SPB",
+            `resolveVirtualTierModels(${activeTier}) failed: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+        if (dynamicCandidates.length > 0) {
+          log.info(
+            "SPB",
+            `SPB-IR Dynamic Dispatch: ${modelStr} → combo spb:${activeTier} (${dynamicCandidates.length} candidates, phase=${spbDecision?.intent?.taskPhase || "DEFAULT"})`
+          );
+          return handleComboChat({
+            body: { ...body, _spbActive: true, _spbDecision: spbDecision },
+            combo: {
+              name: `spb:${activeTier}`,
+              strategy: "priority",
+              models: dynamicCandidates,
+            },
+            handleSingleModel: (
+              targetBody: Record<string, unknown>,
+              targetModel: string,
+              targetOptions?: Record<string, unknown>
+            ) =>
+              handleSingleModelChat(
+                targetBody,
+                targetModel,
+                clientRawRequest,
+                request,
+                `spb:${activeTier}`,
+                apiKeyInfo,
+                telemetry,
+                {
+                  sessionId,
+                  sessionAffinityKey,
                   ...targetOptions,
-                }),
-              log,
-              clientRawRequest,
-              ccSessionId: sessionId,
-              apiKeyInfo,
-              userAgent,
-            });
-          }
-        } catch {
-          // fail open to 503 below
+                }
+              ),
+            log,
+            clientRawRequest,
+            ccSessionId: sessionId,
+            apiKeyInfo,
+            userAgent: request?.headers?.get("user-agent") || "",
+          });
         }
       }
     }
