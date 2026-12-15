@@ -28,6 +28,7 @@ export const USAGE_SUPPORTED_PROVIDERS: readonly string[] = [
   "codex",
   "codex-app-server",
   "claude",
+  "claude-web",
   "anthropic",
   "cursor",
   "qoder",

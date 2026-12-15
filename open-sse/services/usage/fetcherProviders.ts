@@ -26,6 +26,7 @@ export const USAGE_FETCHER_PROVIDERS = [
   "antigravity",
   "agy",
   "claude",
+  "claude-web",
   "anthropic",
   "codex",
   "codex-app-server",

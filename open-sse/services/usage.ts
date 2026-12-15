@@ -205,6 +205,13 @@ export async function getUsageForProvider(
       });
     case "codex-app-server":
       return await getCodexAppServerUsage(providerSpecificData);
+    case "claude-web":
+      return await (
+        await import("./usage/claudeWeb.ts")
+      ).getClaudeWebUsage(id || "", {
+        ...(connection as unknown as Record<string, unknown>),
+        ...(accessToken ? { accessToken } : {}),
+      });
     case "codex":
       if (isCodexAppServerQuotaConnection(connection)) {
         return await getCodexAppServerUsage(providerSpecificData);
