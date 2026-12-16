@@ -325,10 +325,17 @@ export function classifyIntent(
     totalChars += ext.userText.length + ext.toolResultText.length;
   }
 
-  const latestExtracted =
+  const latestExtracted: ExtractedContent =
     extractedUserMessages.length > 0
       ? extractedUserMessages[extractedUserMessages.length - 1]
-      : { userText: "", hasToolResult: false, toolResultText: "" };
+      : {
+          userText: "",
+          hasToolResult: false,
+          toolResultText: "",
+          hasVisualOrCrashData: false,
+          hasTestOrDiagnosticFailure: false,
+          hasToolExecutionError: false,
+        };
 
   const isToolResultTurn = latestExtracted.hasToolResult;
   let activeHumanText = cleanUserInstruction(latestExtracted.userText);

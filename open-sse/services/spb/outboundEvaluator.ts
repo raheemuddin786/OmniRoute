@@ -1706,7 +1706,9 @@ export async function processSpbOutboundZeroLoss(args: {
         );
         const combinedWrittenFiles = Array.from(
           new Set([
-            ...(activeContract.observedWrittenFiles || []),
+            ...(Array.isArray(activeContract.observedWrittenFiles)
+              ? activeContract.observedWrittenFiles
+              : []),
             ...toolEvidence.observedWrittenFiles,
           ])
         );
@@ -1761,9 +1763,7 @@ export async function processSpbOutboundZeroLoss(args: {
 
         if (mode === "apex_shadow") {
           // Shadow mode: log decisions to telemetry with full ledger and judge verdict, inject nothing, never reprompt
-          const openItems = judgeResult.items.filter(
-            (it) => it.status !== "done" && it.status !== "skipped"
-          );
+          const openItems = judgeResult.items.filter((it) => it.status !== "done");
           try {
             recordSpbTelemetry({
               sessionId: args.sessionId,

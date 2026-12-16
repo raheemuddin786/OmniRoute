@@ -954,7 +954,10 @@ export async function processSmartProxyRouting(
             const apexCtx = gatherApexContext({
               workspaceRoot: context.workspaceRoot,
               prompt: lastUserText || rootTaskSpecification,
-              conversationMessages: messages,
+              conversationMessages: messages.map((m) => ({
+                role: m.role,
+                content: m.content ?? "",
+              })),
             });
             const expansion = await expandLedgerWithApex(
               lastUserText || rootTaskSpecification,
@@ -1130,9 +1133,10 @@ export async function processSmartProxyRouting(
           if (typeof m.content === "string") {
             return { ...m, content: enhancement.enhancedPrompt };
           }
-          if (Array.isArray(m.content)) {
+          const contentParts: unknown[] | null = Array.isArray(m.content) ? m.content : null;
+          if (contentParts) {
             let replacedText = false;
-            const updatedContent = m.content.map((part) => {
+            const updatedContent = contentParts.map((part) => {
               if (
                 !replacedText &&
                 part &&
