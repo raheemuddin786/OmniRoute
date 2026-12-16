@@ -87,17 +87,13 @@ function buildProjectFilterClause(
   }
 
   const matchCond = conditions.join(" OR ");
-  const sql = ` AND (
-    (json_valid(${col}) = 1 AND (${matchCond}))
-    OR (${col} IS NULL OR json_valid(${col}) = 0 OR (json_extract(${col}, '$.projectId') IS NULL AND json_extract(${col}, '$.workspaceRoot') IS NULL))
-  )`;
+  const sql = ` AND (json_valid(${col}) = 1 AND (${matchCond}))`;
   return { sql, params };
 }
 
 /**
  * Filter memories in-memory by projectId / workspaceRoot.
- * Matches if memory has matching projectId, matching workspaceRoot,
- * or neither (unscoped / legacy memory).
+ * Matches only if memory has matching projectId or matching workspaceRoot.
  */
 export function filterMemoriesByProject(
   memories: Memory[],

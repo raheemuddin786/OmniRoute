@@ -70,7 +70,7 @@ test("filterMemoriesByProject isolates memories matching projectId or workspaceR
   const omniMemories = filterMemoriesByProject(memories, "proj_omniroute", "/work/omniroute");
   const omniIds = omniMemories.map((m) => m.id);
   assert.ok(omniIds.includes("mem-2"), "Must include project-specific memory");
-  assert.ok(omniIds.includes("mem-3"), "Must include unscoped global memory");
+  assert.ok(!omniIds.includes("mem-3"), "Must NOT include unscoped global memory");
   assert.ok(
     !omniIds.includes("mem-1"),
     "Must NOT include unrelated project memory (hospital brochure)"
@@ -84,7 +84,7 @@ test("filterMemoriesByProject isolates memories matching projectId or workspaceR
   );
   const hospitalIds = hospitalMemories.map((m) => m.id);
   assert.ok(hospitalIds.includes("mem-1"), "Must include hospital memory");
-  assert.ok(hospitalIds.includes("mem-3"), "Must include unscoped global memory");
+  assert.ok(!hospitalIds.includes("mem-3"), "Must NOT include unscoped global memory");
   assert.ok(!hospitalIds.includes("mem-2"), "Must NOT include omniroute memory");
 });
 
@@ -141,7 +141,7 @@ test("retrieveMemories strictly filters by project when projectId / workspaceRoo
 
   const omniKeys = omniResults.map((r) => r.key);
   assert.ok(omniKeys.includes("omniroute_rules"), "OmniRoute project memory should be retrieved");
-  assert.ok(omniKeys.includes("user_name"), "Global unscoped memory should be preserved");
+  assert.ok(!omniKeys.includes("user_name"), "Global unscoped memory should be excluded");
   assert.ok(
     !omniKeys.includes("hospital_doc"),
     "Hospital brochure memory MUST be isolated and omitted"
@@ -159,7 +159,7 @@ test("retrieveMemories strictly filters by project when projectId / workspaceRoo
 
   const hospitalKeys = hospitalResults.map((r) => r.key);
   assert.ok(hospitalKeys.includes("hospital_doc"), "Hospital project memory should be retrieved");
-  assert.ok(hospitalKeys.includes("user_name"), "Global unscoped memory should be preserved");
+  assert.ok(!hospitalKeys.includes("user_name"), "Global unscoped memory should be excluded");
   assert.ok(
     !hospitalKeys.includes("omniroute_rules"),
     "OmniRoute memory MUST be omitted in hospital workspace"
