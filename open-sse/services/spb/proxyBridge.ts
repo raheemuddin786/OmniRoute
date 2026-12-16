@@ -489,11 +489,10 @@ export async function processSmartProxyRouting(
     // The pattern must be the ENTIRETY (or near-entirety) of the message — not buried in prose.
     const lastUserTrimmed = lastUserText.trim();
     const isContinuationResume =
-      (lastUserTrimmed.length <= 50 &&
-        /^(?:ok|yes|proceed|continue|carry on|go ahead|sure|fine|yep|done|next|compact)(?:\s+(?:please|next|now|with that|further|ahead|with changes|thanks|thank you))?[\s!.]*$/i.test(
-          lastUserTrimmed
-        )) ||
-      (Number(parsedStatePayload.messagesCount ?? 0) > 100 && (priorConsecutiveReads ?? 0) === 0);
+      lastUserTrimmed.length <= 50 &&
+      /^(?:ok|yes|proceed|continue|carry on|go ahead|sure|fine|yep|done|next|compact)(?:\s+(?:please|next|now|with that|further|ahead|with changes|thanks|thank you))?[\s!.]*$/i.test(
+        lastUserTrimmed
+      );
 
     if (isContinuationResume) {
       // Session continuation / resume: reset read counter so a fresh inspection cycle begins
