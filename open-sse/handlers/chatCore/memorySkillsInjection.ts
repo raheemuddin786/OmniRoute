@@ -206,7 +206,8 @@ export async function injectMemoryAndSkills({
         // #3890: when the client uses prompt caching (cache_control breakpoints), inject
         // memory cache-safely (before the last user message) so the per-query memory text
         // does not poison the cacheable prefix and force a cache miss on every turn.
-        const cacheSafe = detectCachingContext(body, { provider, targetFormat }).hasCacheControl;
+        const cacheCtx = detectCachingContext(body, { provider, targetFormat });
+        const cacheSafe = cacheCtx.hasCacheControl || cacheCtx.usesAutomaticPrefixCaching;
         const injected = injectMemory(
           body as Parameters<typeof injectMemory>[0],
           memories,

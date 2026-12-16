@@ -172,7 +172,7 @@ export function recordCloudQuotaOutcome(
 ): void {
   const key = model.includes("::")
     ? `${provider.toLowerCase()}::${model.toLowerCase()}`
-    : `${provider.toLowerCase()}::${model.toLowerCase()}::${connectionId || "default"}`;
+    : `${provider.toLowerCase()}::${model.toLowerCase()}::${(connectionId || "default").toLowerCase()}`;
   const w = getOrCreateWindow(key, nowMs);
   const policy = getModelQuotaPolicy(provider, model);
 
@@ -508,13 +508,7 @@ export function recordUpstreamOutcome(
           : `HTTP ${effectiveStatus}`
       : null;
   recordPassiveModelHealth(provider, scopedModel, effectiveStatus, errMsg, cooldownMs, nowMs);
-  recordCloudQuotaOutcome(
-    provider,
-    `${model}::${connectionId || "default"}`,
-    effectiveStatus,
-    retryAfterHeader,
-    nowMs
-  );
+  recordCloudQuotaOutcome(provider, model, effectiveStatus, retryAfterHeader, nowMs, connectionId);
 }
 
 // ============================================================================

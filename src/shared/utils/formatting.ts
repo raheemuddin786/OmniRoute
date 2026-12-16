@@ -256,7 +256,7 @@ export function extractUserIntent(prompt: string): string {
   }
 
   if (genuineLines.length > 0) {
-    return genuineLines.join("\n").trim();
+    return genuineLines[0];
   }
 
   // If all lines were scaffolding/directives, return empty string so callers know no human intent was found

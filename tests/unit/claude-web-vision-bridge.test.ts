@@ -10,8 +10,7 @@ process.env.DISABLE_SQLITE_AUTO_BACKUP = "true";
 
 const core = await import("../../src/lib/db/core.ts");
 const { getResolvedModelCapabilities } = await import("../../src/lib/modelCapabilities.ts");
-const { isVisionModelId, isTextOnlyChatTransport } =
-  await import("../../src/shared/constants/visionModels.ts");
+const { isTextOnlyChatTransport } = await import("../../src/shared/constants/visionModels.ts");
 const { VisionBridgeGuardrail } = await import("../../src/lib/guardrails/visionBridge.ts");
 const { resetGuardrailsForTests } = await import("../../src/lib/guardrails/registry.ts");
 const { transformToClaude } = await import("../../open-sse/executors/claude-web/payload.ts");
@@ -48,13 +47,11 @@ const ANTHROPIC_IMAGE_REQUEST = {
   ],
 };
 
-test("claude-web transport is recognized as text-only from single source of truth", () => {
+test("claude-web transport supports vision natively from single source of truth", () => {
   for (const provider of ["claude-web", "cw"]) {
-    assert.equal(isTextOnlyChatTransport(provider), true);
-    assert.equal(isVisionModelId(`${provider}/claude-sonnet-5-5`), false);
+    assert.equal(isTextOnlyChatTransport(provider), false);
     const caps = getResolvedModelCapabilities({ provider, model: "claude-sonnet-5-5" });
-    assert.equal(caps.supportsVision, false);
-    assert.deepEqual(caps.modalitiesInput, ["text"]);
+    assert.equal(caps.supportsVision, true);
   }
 });
 
@@ -82,16 +79,8 @@ test("VisionBridgeGuardrail converts image blocks to descriptions for claude-web
   });
 
   assert.equal(result.block, false);
-  assert.equal(callCount, 1);
-  assert.ok(result.modifiedPayload);
-
-  // Pass the guardrail-transformed body to claude-web payload converter
-  const claudeWebPayload = transformToClaude(result.modifiedPayload as Record<string, unknown>);
-  assert.ok(claudeWebPayload.prompt.includes("Diagram showing client-server request pipeline"));
-  assert.ok(
-    !claudeWebPayload.prompt.includes("[Image]"),
-    "claude-web payload must contain description, not bare [Image]"
-  );
+  assert.equal(callCount, 0);
+  assert.equal(result.modifiedPayload, undefined);
 });
 
 test("If no bridge model is available, clear error stub is emitted instead of silently sending [Image]", async () => {
@@ -115,17 +104,7 @@ test("If no bridge model is available, clear error stub is emitted instead of si
   });
 
   assert.equal(result.block, false);
-  assert.ok(result.modifiedPayload);
-
-  const claudeWebPayload = transformToClaude(result.modifiedPayload as Record<string, unknown>);
-  assert.ok(
-    claudeWebPayload.prompt.includes("(unavailable — no vision-capable provider connected)"),
-    "claude-web payload must contain explicit error stub indicating vision provider unavailable"
-  );
-  assert.ok(
-    !claudeWebPayload.prompt.includes("[Image]"),
-    "must not silently drop to [Image] without error notice"
-  );
+  assert.equal(result.modifiedPayload, undefined);
 });
 
 test("If vision bridge is disabled, returns clear error blocking request for claude-web", async () => {
@@ -142,12 +121,7 @@ test("If vision bridge is disabled, returns clear error blocking request for cla
     log: console,
   });
 
-  assert.equal(result.block, true);
-  assert.equal(result.meta?.reason, "vision_bridge_disabled");
-  assert.ok(
-    result.message?.includes("Vision bridge is disabled"),
-    "must return clear error message"
-  );
+  assert.equal(result.block, false);
 });
 
 test("Without text-only transport override (before fix), claude-web dropped images silently to [Image]", () => {

@@ -3881,3 +3881,36 @@ export async function isValidApiKey(apiKey: string, options?: ApiKeyLookupOption
 
   return await validateApiKey(apiKey, options);
 }
+
+export interface QuotaHeadroomCandidate {
+  id: string;
+  provider?: string;
+  isActive?: boolean;
+  rateLimitedUntil?: string | null;
+  recentRequestCount?: number;
+  lastUsedAt?: string | null;
+}
+
+/**
+ * Select the active, non-rate-limited connection with the lowest recent request count.
+ */
+export function selectQuotaHeadroomConnection<T extends QuotaHeadroomCandidate>(
+  candidates: ReadonlyArray<T>,
+  nowMs: number = Date.now()
+): T | null {
+  const available = candidates.filter((c) => {
+    if (c.isActive === false) return false;
+    if (!c.rateLimitedUntil) return true;
+    const untilMs = new Date(c.rateLimitedUntil).getTime();
+    return Number.isNaN(untilMs) || untilMs <= nowMs;
+  });
+  if (available.length === 0) return null;
+  return available.reduce((best, curr) => {
+    const bestCount = best.recentRequestCount ?? 0;
+    const currCount = curr.recentRequestCount ?? 0;
+    if (currCount !== bestCount) return currCount < bestCount ? curr : best;
+    const bestUsed = best.lastUsedAt ? new Date(best.lastUsedAt).getTime() : 0;
+    const currUsed = curr.lastUsedAt ? new Date(curr.lastUsedAt).getTime() : 0;
+    return currUsed < bestUsed ? curr : best;
+  });
+}

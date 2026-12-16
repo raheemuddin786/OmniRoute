@@ -32,7 +32,12 @@ function validateModelIds(models: string[]): string[] {
     const parts = m.split("/");
     const bareModel = parts.length > 1 ? parts.slice(1).join("/") : m;
     const provider = parts.length > 1 ? parts[0] : "";
-    if (known.has(bareModel) || known.has(provider)) return false;
+    if (
+      known.has(bareModel) ||
+      known.has(provider) ||
+      (provider === "auto" && bareModel.length > 0)
+    )
+      return false;
     // Common providers and standard IDs
     const commonPatterns = /^(gpt-|claude-|gemini-|llama|qwen|deepseek|mistral|o1|o3)/i;
     return !commonPatterns.test(bareModel);

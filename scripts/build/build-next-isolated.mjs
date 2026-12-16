@@ -208,6 +208,15 @@ export function getWindowsBuildProfileDir() {
   return path.join(os.tmpdir(), `omniroute-build-winhome-${process.pid}`);
 }
 
+export function resolveBuildHeapMb(baseEnv = process.env, osModule = os) {
+  const override = Number(baseEnv.OMNIROUTE_BUILD_MEMORY_MB);
+  if (Number.isFinite(override) && override > 0) {
+    return override;
+  }
+  const totalMb = Math.floor(osModule.totalmem() / (1024 * 1024));
+  return Math.min(16384, Math.max(4096, Math.floor(totalMb * 0.75)));
+}
+
 export function resolveNextBuildEnv(baseEnv = process.env, platform = process.platform) {
   const env = {
     ...baseEnv,
