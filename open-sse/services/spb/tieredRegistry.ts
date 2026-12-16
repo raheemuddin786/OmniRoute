@@ -558,8 +558,7 @@ export function detectAndRecoverFromStagnation(
       const currentTier = existingCheckpoint?.modelTier || "tier_2_resilient";
       if (currentTier === "tier_2_resilient" && consecutiveReads > 5) {
         escalationTier = "tier_1_apex";
-        newTaskPhase =
-          taskPhase === "ARCHITECTURAL_PLANNING" ? "ARCHITECTURAL_PLANNING" : "CODE_GENERATION";
+        newTaskPhase = "CODE_GENERATION";
         recoveryDirective =
           "[Auto-Recovery Directive: APEX REASONING ESCALATION]\n" +
           "Repeated non-mutating tool cycles detected on execution tier. Re-evaluating strategy with architectural guidance. " +

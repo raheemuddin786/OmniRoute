@@ -795,18 +795,18 @@ class GovernanceEgressTap {
       } else if (rec.type === "content_block_start") {
         const idx = typeof rec.index === "number" ? rec.index : null;
         if (idx !== null) {
-          this.openAnthropicBlockIndex = idx;
-          this.highestAnthropicBlockIndex = Math.max(this.highestAnthropicBlockIndex, idx);
+          this.openEmittedBlockIndex = idx;
+          this.highestEmittedBlockIndex = Math.max(this.highestEmittedBlockIndex, idx);
         }
       } else if (rec.type === "content_block_delta") {
         const idx = typeof rec.index === "number" ? rec.index : null;
         if (idx !== null) {
-          this.highestAnthropicBlockIndex = Math.max(this.highestAnthropicBlockIndex, idx);
+          this.highestEmittedBlockIndex = Math.max(this.highestEmittedBlockIndex, idx);
         }
       } else if (rec.type === "content_block_stop") {
-        this.openAnthropicBlockIndex = null;
+        this.openEmittedBlockIndex = null;
       } else if (rec.type === "message_stop") {
-        this.openAnthropicBlockIndex = null;
+        this.openEmittedBlockIndex = null;
       }
     }
 

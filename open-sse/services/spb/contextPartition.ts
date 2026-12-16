@@ -60,6 +60,10 @@ const INTENT_TO_TASK: Record<IntentType, TaskType> = {
   creative: "creative",
   medium: "medium",
   simple: "simple",
+  review: "review",
+  planning: "planning",
+  debugging: "debugging",
+  documentation: "documentation",
 };
 
 const TASK_TO_FITNESS_TIER: Record<TaskType, FitnessTier> = {
@@ -69,6 +73,10 @@ const TASK_TO_FITNESS_TIER: Record<TaskType, FitnessTier> = {
   creative: "moderate",
   medium: "moderate",
   simple: "cheapest",
+  review: "moderate",
+  planning: "best-reasoning",
+  debugging: "best-reasoning",
+  documentation: "moderate",
 };
 
 /**
@@ -447,6 +455,10 @@ function resolveModelForTier(
       creative: "openai/gpt-4o",
       medium: "anthropic/claude-3-5-sonnet",
       simple: "google/gemini-1.5-pro",
+      review: "anthropic/claude-3-5-sonnet",
+      planning: "anthropic/claude-3-5-sonnet",
+      debugging: "anthropic/claude-3-5-sonnet",
+      documentation: "openai/gpt-4o",
     },
     moderate: {
       code: "openai/gpt-4o",
@@ -455,6 +467,10 @@ function resolveModelForTier(
       creative: "google/gemini-1.5-pro",
       medium: "openai/gpt-4o",
       simple: "anthropic/claude-3-5-sonnet",
+      review: "openai/gpt-4o",
+      planning: "openai/gpt-4o",
+      debugging: "anthropic/claude-3-5-sonnet",
+      documentation: "google/gemini-1.5-pro",
     },
     cheapest: {
       code: "google/gemini-1.5-flash",
@@ -463,6 +479,10 @@ function resolveModelForTier(
       creative: "google/gemini-1.5-flash",
       medium: "google/gemini-1.5-flash",
       simple: "google/gemini-1.5-flash",
+      review: "google/gemini-1.5-flash",
+      planning: "google/gemini-1.5-flash",
+      debugging: "google/gemini-1.5-flash",
+      documentation: "google/gemini-1.5-flash",
     },
   };
 
