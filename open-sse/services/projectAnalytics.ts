@@ -572,10 +572,18 @@ export async function calculateProjectAnalytics(
                       const fnName = tc?.function?.name || tc?.name;
                       if (fnName) {
                         if (!msgToolCalls) msgToolCalls = [];
+                        const rawArgs = tc?.function?.arguments ?? tc?.arguments;
+                        const normalizedArgs =
+                          typeof rawArgs === "string" ||
+                          (rawArgs !== null &&
+                            typeof rawArgs === "object" &&
+                            !Array.isArray(rawArgs))
+                            ? (rawArgs as string | Record<string, unknown>)
+                            : undefined;
                         msgToolCalls.push({
                           id: tc?.id,
                           name: String(fnName),
-                          arguments: tc?.function?.arguments || tc?.arguments,
+                          arguments: normalizedArgs,
                         });
                         toolNames.add(String(fnName));
                       }
