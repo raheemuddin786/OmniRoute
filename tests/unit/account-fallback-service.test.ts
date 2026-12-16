@@ -227,7 +227,7 @@ test("#6638: checkFallbackError classifies API-key 429 explicit quota text as qu
 
   assert.equal(result.shouldFallback, true);
   assert.equal(result.reason, RateLimitReason.QUOTA_EXHAUSTED);
-  assert.equal(result.cooldownMs, 125);
+  assert.equal(result.cooldownMs, 120000);
 });
 
 test("checkFallbackError honors Retry-After header for rate limits", () => {

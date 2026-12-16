@@ -484,6 +484,12 @@ export const EMBEDDING_PROVIDERS: Record<string, EmbeddingProvider> = {
         modalities: ["text", "image"],
       },
       { id: "jina-colbert-v2", name: "Jina ColBERT v2", dimensions: 128 },
+      {
+        id: "jina-embeddings-v3",
+        name: "Jina Embeddings v3",
+        dimensions: 1024,
+        defaultParams: { truncate: true },
+      },
     ],
   },
 
