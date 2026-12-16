@@ -268,7 +268,7 @@ export const spbRecoveryDaemon: SpbRecoveryDaemon = isNextBuildPhase()
           recoveredCount: 0,
           lastError: null,
           consecutiveErrors: 0,
-          circuitBreakers: 0,
+          circuitBreakers: { open: 0, halfOpen: 0, closed: 0 },
           cooldownsCleared: 0,
           checkpointsPruned: 0,
         };
