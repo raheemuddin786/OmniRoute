@@ -316,6 +316,7 @@ interface PrepareTurnContext {
 }
 
 const DEDUP_REF_MARKER_RE = /\[dedup:ref sha=([a-f0-9]+)\]/gi;
+const warnedUnresolvedDedupShas = new Set<string>();
 
 function indexMessageSuffixBlocks(content: string, index: Map<string, string>): void {
   const candidates = findSuffixBlocks(content.split("\n"), DEFAULT_MIN_BLOCK_CHARS);
@@ -340,9 +341,13 @@ export function resolveSessionDedupMarkers(
     const resolvedContent = msg.content.replace(DEDUP_REF_MARKER_RE, (full, sha: string) => {
       const original = map?.get(sha) ?? historyIndex.get(sha);
       if (typeof original === "string") return original;
-      console.warn(
-        `[claude-web] Unresolved [dedup:ref sha=${sha}] marker (not found in sessionDedupMap)`
-      );
+      if (!warnedUnresolvedDedupShas.has(sha)) {
+        if (warnedUnresolvedDedupShas.size >= 500) warnedUnresolvedDedupShas.clear();
+        warnedUnresolvedDedupShas.add(sha);
+        console.warn(
+          `[claude-web] Unresolved [dedup:ref sha=${sha}] marker (not found in sessionDedupMap)`
+        );
+      }
       return full;
     });
     indexMessageSuffixBlocks(resolvedContent, historyIndex);

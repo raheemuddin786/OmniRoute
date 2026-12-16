@@ -259,6 +259,9 @@ export const spbRecoveryDaemon: SpbRecoveryDaemon = isNextBuildPhase()
       start() {}
       stop() {}
       async executeSweep() {}
+      getMetrics(): Record<string, number> {
+        return {};
+      }
       getStatus(): SpbDaemonStatus {
         return {
           running: false,
