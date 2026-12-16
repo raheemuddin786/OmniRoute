@@ -89,6 +89,8 @@ import { rejectPeerRequest } from "@/shared/resilience/peerRouting";
 import { isRuntimeProviderRetirementError } from "@/shared/constants/providerRetirement";
 import { isCommonChatGptWebRetirementError } from "@/shared/constants/chatgptWebRetirement";
 import { isChatGptWebCodexModel } from "@/shared/constants/chatgptWebCodex";
+import { getActiveRequestTokenVault } from "@/lib/pii/tokenVault";
+import { runWithRequestTokenVault } from "@/lib/pii/requestTokenVaultScope";
 import { deleteHandoff, getHandoff } from "@/lib/db/contextHandoffs";
 import { scopeHandoffSessionId } from "@omniroute/open-sse/services/combo/handoffSessionScope.ts";
 import { getComboByName, updateCombo } from "@/lib/db/combos";
@@ -1475,6 +1477,7 @@ async function handleChatImplementation(
     model: modelStr,
     signal,
     stream: body?.stream === true,
+    tokenVault: getActiveRequestTokenVault() ?? null,
   });
   if (preCallGuardrails.blocked) {
     log.warn("GUARDRAIL", "Request blocked during pre-call guardrails", {
@@ -2764,7 +2767,9 @@ async function handleChatImplementation(
 // already holds instead of 409ing itself. A scope per dispatch would not span those attempts.
 export const handleChat = chatAdmission.withChatAdmission(
   (...args: Parameters<typeof handleChatImplementation>) =>
-    runWithTurnExecutionOwnership(() => handleChatImplementation(...args))
+    runWithRequestTokenVault(() =>
+      runWithTurnExecutionOwnership(() => handleChatImplementation(...args))
+    )
 );
 
 function readEmptyStreamSiblingRecoveryFlag(): boolean {

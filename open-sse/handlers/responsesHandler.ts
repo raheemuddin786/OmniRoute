@@ -10,7 +10,6 @@ import { collectResponsesCustomToolNames } from "../translator/request/openai-re
 import { createResponsesApiTransformStream } from "../transformer/responsesTransformer.ts";
 import { extractToolSchemaMap } from "../translator/response/openai-responses/toolSchemas.ts";
 import { createSseHeartbeatTransform, HEARTBEAT_SHAPES } from "../utils/sseHeartbeat.ts";
-import { extractToolSchemaMap } from "../translator/response/openai-responses/toolSchemas.ts";
 import { SSE_HEARTBEAT_INTERVAL_MS } from "../config/constants.ts";
 
 /**
@@ -56,8 +55,6 @@ export async function handleResponsesCore({
   const requestToolIdentityMap =
     (convertedBody as { _namespaceToolIdentityMap?: Map<string, unknown> })
       ._namespaceToolIdentityMap ?? null;
-
-  const toolSchemas = extractToolSchemaMap(convertedBody);
 
   // Ensure stream is enabled
   convertedBody.stream = true;

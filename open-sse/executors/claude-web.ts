@@ -418,7 +418,7 @@ async function errorResponseForTransport(
           : "transient";
     return makeErrorResponse(429, "Rate limited by Claude Web API", {
       extraHeaders,
-      retryHint: { kind: failureKindKey },
+      details: { retryHint: { kind: failureKindKey } },
     });
   }
   return makeErrorResponse(
@@ -757,7 +757,7 @@ export class ClaudeWebExecutor extends BaseExecutor {
         releaseSemaphore();
         releaseSemaphore = null;
       }
-      log?.error?.("CLAUDE-WEB", "Transport failed", { error: String(error) });
+      log?.error?.("CLAUDE-WEB", `Transport failed: ${String(error)}`);
       return makeExecutionResult(
         makeErrorResponse(502, "Claude Web connection failed"),
         auditBody,

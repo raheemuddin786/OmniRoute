@@ -133,6 +133,7 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
     persistAttemptLogs,
     persistFailureUsage,
     pipelineSessionId,
+    piiTokensMinted,
     provider,
     providerHeaders,
     providerRequestCapture,
@@ -628,6 +629,7 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
         memorySettings,
         projectContext,
         videoBridgeObserved,
+        piiTokensMinted,
         pipelineSessionId,
         requestBody: body as Record<string, unknown>,
         responseBody: (streamResponseBody ?? null) as Record<string, unknown> | null,
@@ -638,6 +640,7 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
 
     // Semantic cache: store assembled streaming response for future cache hits
     storeStreamingSemanticCacheResponse({
+      piiTokensMinted,
       enabled: semanticCacheEnabled,
       streamStatus,
       streamResponseBody,

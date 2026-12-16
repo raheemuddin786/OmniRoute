@@ -123,15 +123,10 @@ export async function calculateProjectAnalytics(
       params.push(project.basePath);
     }
 
-    // Also match by artifact path or request summary containing project directory or base name
+    // Also match by artifact path containing project directory
     if (project.basePath) {
       projectConditions.push("artifact_relpath LIKE ?");
       params.push(`%${project.basePath}%`);
-      const baseName = project.basePath.split("/").filter(Boolean).pop();
-      if (baseName && baseName !== project.basePath) {
-        projectConditions.push("workspace_root LIKE ?");
-        params.push(`%${baseName}%`);
-      }
     }
 
     if (projectConditions.length > 0) {
@@ -566,8 +561,14 @@ export async function calculateProjectAnalytics(
                   }
 
                   // Also check tool_calls property (OpenAI format)
-                  if (Array.isArray(msg.tool_calls)) {
-                    for (const tc of msg.tool_calls as ToolDefLike[]) {
+                  const rawToolCalls = (msg as { tool_calls?: unknown }).tool_calls;
+                  if (Array.isArray(rawToolCalls)) {
+                    for (const tc of rawToolCalls as Array<{
+                      id?: string;
+                      name?: string;
+                      arguments?: unknown;
+                      function?: { name?: string; arguments?: unknown };
+                    }>) {
                       const fnName = tc?.function?.name || tc?.name;
                       if (fnName) {
                         if (!msgToolCalls) msgToolCalls = [];

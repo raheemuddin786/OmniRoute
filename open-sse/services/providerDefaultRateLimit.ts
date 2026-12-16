@@ -1,3 +1,5 @@
+import { WEB_COOKIE_PROVIDERS } from "../../src/shared/constants/providers/web-cookie.ts";
+
 /**
  * Provider-default sliding-window rate-limit fallback (free-claude-code port, Fase 8.2).
  *
@@ -106,13 +108,8 @@ export function isQuotaWindowProvider(provider: string | null | undefined): bool
   // Providers configured with explicit quotaWindowSeconds override
   if (providerQuotaOverrides?.[provider]?.quotaWindowSeconds) return true;
   // Provider definition checking web-cookie / subscription class
-  try {
-    const { WEB_COOKIE_PROVIDERS } = require("../../src/shared/constants/providers/web-cookie.ts");
-    if (Object.prototype.hasOwnProperty.call(WEB_COOKIE_PROVIDERS, provider.toLowerCase())) {
-      return true;
-    }
-  } catch {
-    // web-cookie constants unavailable in some contexts
+  if (Object.prototype.hasOwnProperty.call(WEB_COOKIE_PROVIDERS, provider.toLowerCase())) {
+    return true;
   }
   return provider.endsWith("-web");
 }

@@ -166,6 +166,7 @@ export async function runNonStreamingResponse(deps: NonStreamingDeps) {
     reportMalformed200,
     reqLogger,
     resolveReportedServiceTier,
+    piiTokensMinted,
     runMemoryExtractionGate,
     runPluginOnResponseHook,
     sanitizeErrorMessage,
@@ -764,6 +765,7 @@ export async function runNonStreamingResponse(deps: NonStreamingDeps) {
       memorySettings,
       projectContext,
       videoBridgeObserved,
+      piiTokensMinted,
       pipelineSessionId,
       requestBody: body as Record<string, unknown>,
       responseBody: memoryExtractionResponse as Record<string, unknown> | null,
@@ -1005,6 +1007,7 @@ export async function runNonStreamingResponse(deps: NonStreamingDeps) {
     // ── Phase 9.1: Cache store (non-streaming, temp=0) ──
     storeSemanticCacheResponse({
       enabled: semanticCacheEnabled,
+      piiTokensMinted,
       body: bodyForCacheWrite,
       headers: clientRawRequest?.headers,
       translatedResponse,
@@ -1021,7 +1024,7 @@ export async function runNonStreamingResponse(deps: NonStreamingDeps) {
     // ── Phase 9.2: Save for idempotency ──
     // Reuse the key resolved by checkIdempotencyCache() above (single derivation per
     // request). (#3821-review LEDGER-6)
-    await saveIdempotency(idempotencyKey, translatedResponse, 200);
+    if (!piiTokensMinted) await saveIdempotency(idempotencyKey, translatedResponse, 200);
     reqLogger.logConvertedResponse(translatedResponse);
     persistAttemptLogs({
       upstreamHttpSelection,

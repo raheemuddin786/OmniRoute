@@ -1130,7 +1130,7 @@ export async function getProviderCredentials(
         );
       }
     }
-    rehydrateAntigravityFamilyLocksForConnections(provider, connections);
+    await rehydrateAntigravityFamilyLocksForConnections(provider, connections);
     const activeInventoryConnections = connections;
     // allowedConnections: restrict to specific connection IDs (from API key policy, #363)
     if (allowedConnections && allowedConnections.length > 0) {
