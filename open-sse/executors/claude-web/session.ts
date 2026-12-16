@@ -173,13 +173,11 @@ export function makeCacheKey(
   accountScope: string,
   messages: ReadonlyArray<NormalizedMessage>
 ): string {
-  // Stabilize key generation: use account scope + hash of the FIRST user message only,
-  // preventing growing conversation history or intermittent tool fluctuations from breaking cache hits.
-  const firstUserMsg = messages.find((m) => m.role === "user");
-  const stableAnchor = firstUserMsg
-    ? `${firstUserMsg.content.length}:${firstUserMsg.content}`
-    : "empty";
-  return hash(`${accountScope}:${stableAnchor}`);
+  const prefix =
+    messages.length > 0
+      ? messages.map((m) => `${m.role}:${m.content.length}:${m.content}`).join("|")
+      : "empty";
+  return hash(`${accountScope}:${prefix}`);
 }
 
 function lookupCache(key: string): CachedClaudeWebConversation | null {

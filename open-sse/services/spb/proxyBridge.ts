@@ -772,16 +772,23 @@ export async function processSmartProxyRouting(
       normalizedGuidanceContract ||
       (existingCheckpoint?.guidanceContract as GuidanceContract | undefined);
 
-    // Root instruction preservation: extract the root task from the initial prompt or prior checkpoint
-    // to prevent intermediate tool results or short turns from overwriting the composite multi-goal instruction.
-    const rootTaskSpecification =
-      (existingCheckpoint?.guidanceContract as GuidanceContract | undefined)?.taskSpecification ||
-      (intent.originalPrompt ? cleanUserInstruction(intent.originalPrompt) : "") ||
-      cleanUserInstruction(lastUserText) ||
-      "Supervised autonomous execution";
+    // Root instruction preservation: on a new human user prompt (not a tool-result turn or
+    // continuation resume), anchor to the current user prompt instead of a superseded checkpoint.
+    const currentUserInstruction = cleanUserInstruction(lastUserText);
+    const isToolResultTurn = messages.length > 0 && messages[messages.length - 1]?.role === "tool";
+    const isNewUserTurn =
+      currentUserInstruction.length > 0 && !isContinuationResume && !isToolResultTurn;
 
-    const priorInstructions =
-      (existingCheckpoint?.guidanceContract as GuidanceContract | undefined)?.instructions || [];
+    const rootTaskSpecification = isNewUserTurn
+      ? currentUserInstruction
+      : (existingCheckpoint?.guidanceContract as GuidanceContract | undefined)?.taskSpecification ||
+        (intent.originalPrompt ? cleanUserInstruction(intent.originalPrompt) : "") ||
+        currentUserInstruction ||
+        "Supervised autonomous execution";
+
+    const priorInstructions = isNewUserTurn
+      ? []
+      : (existingCheckpoint?.guidanceContract as GuidanceContract | undefined)?.instructions || [];
 
     if (isStagnant) {
       // Refresh GuidanceContract with anti-stagnation execution constraints while preserving root task
