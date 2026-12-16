@@ -24,15 +24,6 @@ export async function validateDirectChatProvider({
       isLocal
     );
 
-    if (response.status === 402) {
-      return {
-        valid: true,
-        error: null,
-        statusCode: 402,
-        warning: "402 Payment Required — API key is valid (insufficient credits)",
-      };
-    }
-
     return evaluateAuthProbeStatus(response);
   } catch (error: any) {
     return toValidationErrorResult(error);

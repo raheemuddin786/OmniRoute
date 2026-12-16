@@ -18,6 +18,7 @@
  */
 
 import { isOpencodeFreeTierRefusalForProvider } from "../../executors/opencodeGeoBlock.ts";
+import { CREDITS_EXHAUSTED_SIGNALS } from "../accountFallback/creditExhaustionSignals.ts";
 
 export type ComboOutcomeKind =
   "quality" | "auth" | "rate_limit" | "model" | "provider" | "timeout" | "skipped" | "upstream";
@@ -68,7 +69,12 @@ export function classifyComboOutcome(status: number, errorText: string): ComboOu
   ) {
     return "auth";
   }
-  if (status === 429 || status === 402 || /insufficient.?credits|quota.?exceeded/i.test(text)) {
+  const lowerText = text.toLowerCase();
+  if (
+    status === 429 ||
+    status === 402 ||
+    CREDITS_EXHAUSTED_SIGNALS.some((sig) => lowerText.includes(sig))
+  ) {
     return "rate_limit";
   }
   if (status === 408 || status === 499) return "timeout";
