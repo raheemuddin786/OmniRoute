@@ -1350,10 +1350,11 @@ export async function getProviderCredentials(
         );
       }
     }
-    rehydrateAntigravityFamilyLocksForConnections(provider, connections);
+    await rehydrateAntigravityFamilyLocksForConnections(provider, connections);
     // Codex + ChatGPT-account model rejections survive a restart as exact-model locks on the
     // connection row; re-materialize them before any filtering reads isModelLocked().
     rehydrateCodexChatgptModelLocks(provider, connections);
+    const activeInventoryConnections = connections;
     // allowedConnections: restrict to specific connection IDs (from API key policy, #363)
     if (allowedConnections && allowedConnections.length > 0) {
       connections = connections.filter((conn) => allowedConnections.includes(conn.id));

@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAuthenticated } from "@/shared/utils/apiAuth";
 import { getProviderConnections } from "@/lib/db/providers";
-import { _providerAllowsOptionalApiKey } from "@/shared/constants/providers";
 import {
   EMBEDDING_PROVIDERS,
   getEmbeddingProvider,

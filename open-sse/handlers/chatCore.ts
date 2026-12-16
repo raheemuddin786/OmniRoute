@@ -57,13 +57,19 @@ import { runStreamingTail } from "./chatCore/streamingTail.ts";
 import { sanitizeChatRequestBody } from "./chatCore/sanitization.ts";
 import { isReasoningContinuationIncompatible } from "./chatCore/reasoningInputGate.ts";
 
-import { getHeaderValueCaseInsensitive, resolveCompressionHeader } from "./chatCore/headers.ts";
+import {
+  getHeaderValueCaseInsensitive,
+  resolveCompressionHeader,
+  resolveNoLogEnabled,
+} from "./chatCore/headers.ts";
 
 import {
   isCodexOriginatedHeaders,
   isClaudeCodeOriginatedHeaders,
 } from "../config/codexIdentity.ts";
 import { trackRequestDevice } from "./chatCore/deviceTracking.ts";
+import { compactOversizedMessages } from "./chatCore/messageCompaction.ts";
+import { hasMintedPiiTokens } from "../utils/piiTokenVault.ts";
 import { getCombosCached } from "./chatCore/comboContextCache.ts";
 import { resolveConnectionUpstreamOverrides } from "./chatCore/connectionUpstreamOverrides.ts";
 import {
@@ -1021,6 +1027,7 @@ async function handleChatCoreInner({
       "invalid_request_error"
     );
   }
+  const piiTokensMinted = hasMintedPiiTokens();
   const nativeResponsesPassthrough =
     nativeCodexPassthrough ||
     nativeXaiResponsesPassthrough ||
@@ -1120,7 +1127,7 @@ async function handleChatCoreInner({
       `Converted ${webFetchFallbackPlan.convertedToolCount} web_fetch tool(s) to OmniRoute fallback for ${provider}`
     );
   }
-  const noLogEnabled = apiKeyInfo?.noLog === true;
+  const noLogEnabled = resolveNoLogEnabled(apiKeyInfo, clientRawRequest?.headers ?? null);
   // Consolidate settings reads — fetch once, reuse throughout the request
   const settings = cachedSettings ?? (await getCachedSettings());
   const geminiPromptCacheMode = normalizeGeminiPromptCacheMode(settings.geminiPromptCacheMode);
@@ -1324,44 +1331,7 @@ async function handleChatCoreInner({
     // tool-pair-safe boundary so tool_use/tool_result alternation is never
     // severed (Anthropic 400 / OpenAI tool-call contract violation).
     if (Array.isArray(b.messages) && b.messages.length > 120) {
-      const msgs = b.messages as Array<Record<string, unknown>>;
-      // Walk forward up to 20 positions from (length - 100) to find a clean
-      // user-turn boundary where the preceding assistant turn has no pending
-      // tool_use blocks left unmatched in the user turn that follows.
-      const TARGET_TAIL = 100;
-      let cutIdx = msgs.length - TARGET_TAIL;
-      for (let i = cutIdx; i < Math.min(cutIdx + 20, msgs.length - 1); i++) {
-        const msg = msgs[i];
-        const prev = msgs[i - 1];
-        if (
-          msg.role === "user" &&
-          prev?.role === "assistant" &&
-          (() => {
-            const assistantContent = Array.isArray(prev.content)
-              ? (prev.content as Array<Record<string, unknown>>)
-              : [];
-            const userContent = Array.isArray(msg.content)
-              ? (msg.content as Array<Record<string, unknown>>)
-              : [];
-            const pendingToolUseIds = assistantContent
-              .filter((b) => b.type === "tool_use" && typeof b.id === "string")
-              .map((b) => b.id as string);
-            const resolvedToolResultIds = userContent
-              .filter(
-                (b) =>
-                  b.type === "tool_result" && typeof b.tool_use_id === "string"
-              )
-              .map((b) => b.tool_use_id as string);
-            return pendingToolUseIds.every((id) =>
-              resolvedToolResultIds.includes(id)
-            );
-          })()
-        ) {
-          cutIdx = i;
-          break;
-        }
-      }
-      b.messages = [msgs[0], ...msgs.slice(cutIdx)];
+      b.messages = compactOversizedMessages(b.messages as Array<Record<string, unknown>>);
     }
   }
 
@@ -4130,6 +4100,7 @@ async function handleChatCoreInner({
       requestToolIdentityMap,
       retryAfterHeaderMaxMs,
       resolveReportedServiceTier,
+      piiTokensMinted,
       runMemoryExtractionGate,
       runPluginOnResponseHook,
       sanitizeErrorMessage,
@@ -4179,6 +4150,7 @@ async function handleChatCoreInner({
     geminiPromptCacheMode,
     isScopedGeminiCacheTarget,
     tokensCompressed,
+    piiTokensMinted,
     registerStreamFinalizers: (
       pipelineError: streamFailure.PipelineStreamErrorHandler,
       clientDisconnect: (event: { reason: string; duration: number }) => boolean

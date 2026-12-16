@@ -108,6 +108,28 @@ export async function ensureDbReadyForBoot(
 
 export { isBackgroundServicesDisabled };
 
+/**
+ * The batch rate-limit E2E server needs the batch polling worker, but must not
+ * enable the broad collection of production background schedulers just to get
+ * it. This is deliberately narrower than the normal startup path: it is only
+ * available to the development custom server under the existing explicit E2E
+ * open-bootstrap mode, with a second test-harness-only opt-in.
+ */
+export function shouldStartE2EBatchProcessor(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (
+    isBackgroundServicesDisabled(env) &&
+    env.NODE_ENV === "development" &&
+    env.OMNIROUTE_E2E_BOOTSTRAP_MODE === "open" &&
+    env.OMNIROUTE_E2E_ENABLE_BATCH_PROCESSOR === "1"
+  );
+}
+
+async function startBatchProcessor(): Promise<void> {
+  const { initBatchProcessor } = await import("@omniroute/open-sse/services/batchProcessor");
+  initBatchProcessor();
+  console.log("[STARTUP] Batch processor started");
+}
+
 async function ensureSecrets(): Promise<void> {
   let getPersistedSecret = (_key: string): string | null => null;
   let persistSecret = (_key: string, _value: string): void => {};
@@ -626,8 +648,13 @@ export async function registerNodejs(): Promise<void> {
     import("@/lib/env/runtimeEnv").then(({ enforceWebRuntimeEnv }) => enforceWebRuntimeEnv()),
     // Warn loudly at boot if STORAGE_ENCRYPTION_KEY is missing in production.
     // Do not exit: an empty key is the documented encryption-disabled contract.
-    import("@/lib/db/encryption").then(({ assertEncryptionKeyConfiguredForProduction }) =>
-      assertEncryptionKeyConfiguredForProduction()
+    import("@/lib/db/encryption").then(
+      async ({ assertEncryptionKeyConfiguredForProduction, probeStoredSecrets }) => {
+        assertEncryptionKeyConfiguredForProduction();
+        // One decrypt of a stored secret: a wrong key logs once here, not once per provider.
+        const { getDbInstance } = await import("@/lib/db/core");
+        probeStoredSecrets(getDbInstance());
+      }
     ),
     import("@/lib/usage/migrations"),
     import("@/lib/consoleInterceptor").then(({ initConsoleInterceptor }) =>
@@ -777,6 +804,12 @@ export async function registerNodejs(): Promise<void> {
     const { startCodexWakeups } = await import("@/lib/services/codexWakeups");
     startCodexWakeups();
     console.log("[STARTUP] Codex wakeup scheduler started (no-op until a task is created)");
+    const { startCodexResetCreditAutospend } =
+      await import("@/lib/services/codexResetCreditAutospend");
+    startCodexResetCreditAutospend();
+    console.log(
+      "[STARTUP] Codex reset-credit auto-spend scheduler started (opt-in, no-op until enabled)"
+    );
     // Optional: cloud/model sync is skipped in headless mode (src/lib/system/headless.ts).
     if (!skipInHeadless("cloud-sync")) {
       const cloudSyncInitialized = await ensureCloudSyncInitialized();
@@ -784,9 +817,9 @@ export async function registerNodejs(): Promise<void> {
         `[STARTUP] Cloud/model sync background bootstrap ${cloudSyncInitialized ? "initialized" : "skipped"}`
       );
     }
-    const { initBatchProcessor } = await import("@omniroute/open-sse/services/batchProcessor");
-    initBatchProcessor();
-    console.log("[STARTUP] Batch processor started");
+    await startBatchProcessor();
+  } else if (shouldStartE2EBatchProcessor()) {
+    await startBatchProcessor();
   }
 
   try {

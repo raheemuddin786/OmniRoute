@@ -511,3 +511,74 @@ export function setBriefCache(id: string, brief: ProjectBrief): void {
     `UPDATE project_registry SET brief_cache = ?, brief_generated_at = ?, updated_at = ? WHERE id = ?`
   ).run(JSON.stringify(brief), nowSeconds(), nowSeconds(), id);
 }
+
+export function backfillProjectCallLogs(): { backfilled: number; totalLinked: number } {
+  const db = getDbInstance();
+  const tableInfo = db.prepare("PRAGMA table_info(call_logs)").all() as Array<{ name?: string }>;
+  const hasProjectCol = tableInfo.some((r) => r.name === "project_id");
+
+  let backfilled = 0;
+  let totalLinked = 0;
+  if (hasProjectCol) {
+    const rows = db
+      .prepare(
+        `SELECT DISTINCT workspace_root
+         FROM call_logs
+         WHERE workspace_root IS NOT NULL AND length(trim(workspace_root)) > 0
+         LIMIT 200`
+      )
+      .all() as Array<{ workspace_root: string }>;
+
+    for (const row of rows) {
+      const rootPath = row.workspace_root?.trim();
+      if (!rootPath) continue;
+      const project = getProjectByBasePath(rootPath);
+      if (project) {
+        const result = db
+          .prepare(
+            `UPDATE call_logs
+             SET project_id = ?
+             WHERE workspace_root = ? AND (project_id IS NULL OR project_id = '')`
+          )
+          .run(project.id, rootPath);
+        backfilled += result?.changes ?? 0;
+      }
+    }
+
+    try {
+      const sessionBackfill = db
+        .prepare(
+          `UPDATE call_logs
+           SET project_id = (
+             SELECT s.project_id FROM call_logs s
+             WHERE s.session_tag = call_logs.session_tag AND s.project_id IS NOT NULL AND s.project_id != ''
+             LIMIT 1
+           ),
+           workspace_root = COALESCE(call_logs.workspace_root, (
+             SELECT s.workspace_root FROM call_logs s
+             WHERE s.session_tag = call_logs.session_tag AND s.workspace_root IS NOT NULL AND s.workspace_root != ''
+             LIMIT 1
+           ))
+           WHERE session_tag IS NOT NULL
+             AND (project_id IS NULL OR project_id = '')
+             AND EXISTS (
+               SELECT 1 FROM call_logs s
+               WHERE s.session_tag = call_logs.session_tag AND s.project_id IS NOT NULL AND s.project_id != ''
+             )`
+        )
+        .run();
+      backfilled += sessionBackfill?.changes ?? 0;
+    } catch {
+      // Best-effort session affinity backfill
+    }
+
+    const linked = db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM call_logs WHERE project_id IS NOT NULL AND length(trim(project_id)) > 0`
+      )
+      .get() as { c?: number };
+    totalLinked = linked?.c ?? 0;
+  }
+
+  return { backfilled, totalLinked };
+}

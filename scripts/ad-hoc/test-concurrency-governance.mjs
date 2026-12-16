@@ -4,7 +4,11 @@
  */
 
 const BASE_URL = "http://localhost:20128";
-const API_KEY = "sk-55c5aca9cc1c57ab-7d1796-a4972334";
+const API_KEY = process.env.OMNIROUTE_API_KEY;
+if (!API_KEY) {
+  console.error("OMNIROUTE_API_KEY env var is required");
+  process.exit(1);
+}
 
 const PLAYWRIGHT_AND_BASH_TOOLS = [
   {

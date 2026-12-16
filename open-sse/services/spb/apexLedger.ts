@@ -976,7 +976,7 @@ export async function expandLedgerWithApex(
 
     // Retry ONCE with the specific validation error before falling back
     if (!parseResult.success) {
-      const initialError = parseResult.error;
+      const initialError = (parseResult as { error: string }).error;
       retryCount++;
       console.warn(
         `[SPB ApexLedger] Initial expansion failed validation (${initialError}). Retrying with validation feedback...`
@@ -1016,7 +1016,7 @@ export async function expandLedgerWithApex(
           parseResult = retryParse;
         } else {
           console.warn(
-            `[SPB ApexLedger] Retry also failed validation: ${!retryParse.success ? retryParse.error : ""}`
+            `[SPB ApexLedger] Retry also failed validation: ${!retryParse.success ? (retryParse as { error: string }).error : ""}`
           );
         }
       } catch (retryErr) {
@@ -1025,7 +1025,9 @@ export async function expandLedgerWithApex(
     }
 
     if (!parseResult.success) {
-      throw new Error(`Apex expansion schema validation failed: ${parseResult.error}`);
+      throw new Error(
+        `Apex expansion schema validation failed: ${(parseResult as { error: string }).error}`
+      );
     }
 
     const parsed = parseResult.data;

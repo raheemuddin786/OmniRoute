@@ -13,6 +13,7 @@ import { plaintextCollaborationFields } from "../translator/response/openai-resp
 import { finalizeResponsesTerminalStatus } from "../translator/helpers/responsesTerminalStatus.ts";
 import { normalizeResponsesContextUsage } from "../utils/normalizeResponsesContextUsage.ts";
 import { sanitizeErrorMessage } from "../utils/error.ts";
+import { transformStreamWithCancel } from "../utils/cancelableTransformStream.ts";
 
 // #10223: threshold for detecting corrupted request_id fields. Normal
 // request IDs are <100 chars. DeepSeek's SSE encoder bug produces 200+
@@ -731,7 +732,7 @@ export function createResponsesApiTransformStream(
   // goes through the normal per-message path instead of being silently dropped.
   const SSE_MESSAGE_TERMINATOR = encoder.encode("\n\n");
 
-  return new TransformStream(
+  return transformStreamWithCancel<Uint8Array, Uint8Array>(
     {
       start(controller) {
         // Periodic keepalive heartbeat to prevent client timeouts (Codex CLI #2544)

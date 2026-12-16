@@ -5,7 +5,10 @@ let redisWarned = false;
 
 const key = (sessionId: string) => `spb:changeprotocol:phase:${sessionId}`;
 
-async function redis(): Promise<Record<string, unknown> | null> {
+async function redis(): Promise<{
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, mode: string, ttl: number): Promise<unknown>;
+} | null> {
   try {
     const mod = await import("@/shared/utils/rateLimiter");
     if (!mod.isRedisConfigured()) return null;

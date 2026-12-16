@@ -1,11 +1,14 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { requireManagementAuth } from "@/shared/utils/apiAuth";
 import { getSpbRecoveryDaemon } from "@/lib/spbRecoveryDaemon";
 import { getDbInstance } from "@/lib/db/core";
 import { getTierConfig } from "@omniroute/open-sse/services/tierResolver";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(): Promise<Response> {
+export async function GET(request: NextRequest): Promise<Response> {
+  const authError = await requireManagementAuth(request);
+  if (authError) return authError;
   const checks: Record<string, { status: "pass" | "warn" | "fail"; details?: unknown }> = {};
   let overallHealthy = true;
 
@@ -14,7 +17,7 @@ export async function GET(): Promise<Response> {
     const daemon = getSpbRecoveryDaemon();
     const status = daemon?.getStatus();
     const isRunning = status?.running === true;
-    const lastRunAgoMs = status?.lastRun ? Date.now() - status.lastRun : null;
+    const lastRunAgoMs = status?.lastRunAt ? Date.now() - status.lastRunAt : null;
     const isStalled = lastRunAgoMs !== null && lastRunAgoMs > 120_000;
 
     if (!isRunning) {

@@ -459,10 +459,10 @@ export function PromptListItem({
                     // When an individual turn's raw user content is empty/synthetic (e.g. truncated request payload),
                     // fall back to the resolved clean prompt for this turn rather than hiding or rendering raw proxy labels!
                     const displayUserContent = isSyntheticOrEmpty
-                      ? cleanPromptText &&
-                        !cleanPromptText.startsWith("API Request") &&
-                        !cleanPromptText.startsWith("[HTTP Call]")
-                        ? cleanPromptText
+                      ? cleanFirstLine &&
+                        !cleanFirstLine.startsWith("API Request") &&
+                        !cleanFirstLine.startsWith("[HTTP Call]")
+                        ? cleanFirstLine
                         : null
                       : intentContent;
 
