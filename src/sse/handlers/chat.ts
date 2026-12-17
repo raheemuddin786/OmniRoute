@@ -1608,28 +1608,30 @@ async function handleChatImplementation(
     spbComboLabel = `SPB:${spbProfileName || "default"} [${activeTier}]`;
 
     // Guard: Tier 3 models executing destructive mutations require a guidanceContract from Tier 1/Tier 2.
-    // Read-only inspection synthesis (INSPECTION_SYNTHESIS), deterministic routing, or fast refactors
-    // are safe for Tier 3 and should NOT be forcibly escalated to Tier 2.
+    // Canonical validation via validateTier3Execution (tieredRegistry.ts) - single source of truth
     const tierAssignment = spbDecision?.tierAssignment;
     const taskPhase = spbDecision?.intent?.taskPhase;
     const isDestructiveMutationPhase =
       taskPhase === "CODE_GENERATION" ||
       (spbDecision?.intent?.isToolResultTurn && spbDecision?.intent?.isCodeMutationToolResult);
-    const isUnguidedMutationTier3 =
-      activeTier === "tier_3_local" &&
-      isDestructiveMutationPhase &&
-      !tierAssignment?.guidanceContract;
 
-    if (isUnguidedMutationTier3) {
+    const tier3Validation = validateTier3Execution(
+      taskPhase,
+      isDestructiveMutationPhase,
+      tierAssignment?.guidanceContract,
+      activeTier
+    );
+
+    if (!tier3Validation.isValid) {
       log.warn(
         "SPB",
-        "Tier 3 code mutation without guidanceContract - escalating to Tier 2 resilient for supervision"
+        `Tier 3 validation failed: ${tier3Validation.reason} - escalating to ${tier3Validation.tier}`
       );
-      (spbDecision.tierAssignment as any).tier = "tier_2_resilient";
+      (spbDecision.tierAssignment as any).tier = tier3Validation.tier;
       (spbDecision.tierAssignment as any).recommendedModels = tierModels.resilient || [];
       (spbDecision.tierAssignment as any).requiresGuidance = true;
       (spbDecision as any).selectedModel = tierModels.resilient?.[0] || null;
-      activeTier = "tier_2_resilient";
+      activeTier = tier3Validation.tier;
     }
 
     // Fully dynamic model / combo resolution:
