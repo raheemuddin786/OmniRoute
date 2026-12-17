@@ -597,8 +597,7 @@ export function resolveTierCandidateModels(
       ? new Set(tierProviders.map((p) => p.toLowerCase().trim()))
       : null;
 
-  const freeModels = discoverAvailableFreeTierModels()
-    .filter((m) => m.tier === tierKey)
+  const allVerifiedFreeModels = discoverAvailableFreeTierModels()
     .filter((m) => !selectedProvSet || selectedProvSet.has(m.provider.toLowerCase()))
     .filter((m) => {
       const liveSet = syncedByProvider.get(m.provider.toLowerCase());
@@ -609,7 +608,10 @@ export function resolveTierCandidateModels(
         return false;
       }
       return true;
-    })
+    });
+
+  const freeModels = allVerifiedFreeModels
+    .filter((m) => m.tier === tierKey)
     .map((m) => `${m.provider}/${m.model}`);
 
   if (tierMode === "user") {
@@ -626,7 +628,9 @@ export function resolveTierCandidateModels(
 
   if (onlyFreeTierModels || tierMode === "free") {
     if (tierMode === "free") {
-      return freeModels.length > 0 ? freeModels : safeConfiguredModels;
+      if (freeModels.length > 0) return freeModels;
+      if (safeConfiguredModels.length > 0) return safeConfiguredModels;
+      return allVerifiedFreeModels.map((m) => `${m.provider}/${m.model}`);
     }
     // tierMode === "both" with onlyFreeTierModels
     const combinedFree = [...safeConfiguredModels];
