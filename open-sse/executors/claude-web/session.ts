@@ -173,13 +173,10 @@ export function makeCacheKey(
   accountScope: string,
   messages: ReadonlyArray<NormalizedMessage>
 ): string {
-  // Stabilize key generation: use account scope + hash of the FIRST user message only,
-  // preventing growing conversation history or intermittent tool fluctuations from breaking cache hits.
-  const firstUserMsg = messages.find((m) => m.role === "user");
-  const stableAnchor = firstUserMsg
-    ? `${firstUserMsg.content.length}:${firstUserMsg.content}`
-    : "empty";
-  return hash(`${accountScope}:${stableAnchor}`);
+  // Key on the whole transcript. A shared first message must not join two chats.
+  // A miss is safe: the turn starts a new conversation with the recovery prompt.
+  const transcript = JSON.stringify(messages.map(({ role, content }) => [role, content]));
+  return hash(`${accountScope}:${transcript}`);
 }
 
 function lookupCache(key: string): CachedClaudeWebConversation | null {
@@ -296,6 +293,19 @@ function latestUserIndex(messages: ReadonlyArray<NormalizedMessage>): number {
     if (messages[index].role !== "assistant" && messages[index].content.trim()) return index;
   }
   return -1;
+}
+
+// Splits into what claude.ai already has (through the last answered assistant
+// turn) and what is new (user messages and tool results after it).
+function splitAtLastReply(messages: ReadonlyArray<NormalizedMessage>): {
+  history: NormalizedMessage[];
+  pending: NormalizedMessage[];
+} {
+  let end = messages.length;
+  while (end > 0 && messages[end - 1].role === "assistant") end -= 1;
+  let start = end;
+  while (start > 0 && messages[start - 1].role !== "assistant") start -= 1;
+  return { history: messages.slice(0, start), pending: messages.slice(start, end) };
 }
 
 function retryCommitTranscript(messages: ReadonlyArray<NormalizedMessage>): NormalizedMessage[] {
@@ -432,26 +442,10 @@ interface CompletionConversationState {
 
 function resolveCompletionConversation(
   context: PrepareTurnContext,
-  userIndex: number
+  history: ReadonlyArray<NormalizedMessage>
 ): CompletionConversationState {
-  const prefix = context.messages.slice(0, userIndex);
-  let lookupKey = makeCacheKey(context.accountScope, prefix);
-  let cached = lookupCache(lookupKey);
-  if (!cached) {
-    // Tool-use turns place role:"tool" messages between the last assistant message
-    // and the next user message; match against the prefix ending at that assistant turn.
-    for (let i = prefix.length - 1; i >= 0; i -= 1) {
-      if (prefix[i].role === "assistant") {
-        const assistantPrefixKey = makeCacheKey(context.accountScope, prefix.slice(0, i + 1));
-        const assistantCached = lookupCache(assistantPrefixKey);
-        if (assistantCached) {
-          lookupKey = assistantPrefixKey;
-          cached = assistantCached;
-        }
-        break;
-      }
-    }
-  }
+  const lookupKey = makeCacheKey(context.accountScope, history);
+  const cached = lookupCache(lookupKey);
   const cacheMatchesExplicitConversation =
     !context.explicitConversationId || cached?.conversationId === context.explicitConversationId;
   const cachedParent = cacheMatchesExplicitConversation ? cached?.parentMessageUuid : undefined;
@@ -478,16 +472,21 @@ function prepareCompletionTurn(
   input: PrepareClaudeWebTurnInput,
   context: PrepareTurnContext
 ): PreparedClaudeWebTurn {
-  const userIndex = latestUserIndex(context.messages);
-  if (userIndex < 0 || !context.messages[userIndex].content.trim()) {
+  const { history, pending } = splitAtLastReply(context.messages);
+  if (latestUserIndex(context.messages) < 0 || !pending.some((message) => message.content.trim())) {
     throw new Error("No user message found in request");
   }
 
-  const conversation = resolveCompletionConversation(context, userIndex);
-  const prompt =
-    conversation.isNewConversation && context.messages.length > 1
-      ? buildRecoveryPrompt(context.messages)
-      : context.messages[userIndex].content;
+  const conversation = resolveCompletionConversation(context, history);
+  const singleUserMessage = pending.length === 1 && pending[0].role === "user";
+  let prompt: string;
+  if (conversation.isNewConversation && context.messages.length > 1) {
+    prompt = buildRecoveryPrompt(context.messages);
+  } else if (singleUserMessage) {
+    prompt = pending[0].content;
+  } else {
+    prompt = buildRecoveryPrompt(pending);
+  }
   const humanMessageUuid = randomUUID();
   const operation: ClaudeWebOperation = "completion";
   const turnFields: ClaudeWebTurnFields = {
