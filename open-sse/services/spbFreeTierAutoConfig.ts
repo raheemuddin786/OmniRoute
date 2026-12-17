@@ -520,7 +520,7 @@ export function resolveTierCandidateModels(
         const [rawProvider, connId] = row.key.split(":");
         const provider = rawProvider.toLowerCase().trim();
         if (!selectedProvSet.has(provider)) continue;
-        if (connId && activeConnIds.size > 0 && !activeConnIds.has(connId)) continue;
+        if (connId && !activeConnIds.has(connId)) continue;
 
         let list: Array<{ id?: string; name?: string }> = [];
         try {
@@ -592,8 +592,14 @@ export function resolveTierCandidateModels(
     // fail open if DB unavailable
   }
 
+  const selectedProvSet =
+    Array.isArray(tierProviders) && tierProviders.length > 0
+      ? new Set(tierProviders.map((p) => p.toLowerCase().trim()))
+      : null;
+
   const freeModels = discoverAvailableFreeTierModels()
     .filter((m) => m.tier === tierKey)
+    .filter((m) => !selectedProvSet || selectedProvSet.has(m.provider.toLowerCase()))
     .filter((m) => {
       const liveSet = syncedByProvider.get(m.provider.toLowerCase());
       if (liveSet && liveSet.size > 0 && !liveSet.has(m.model)) {
