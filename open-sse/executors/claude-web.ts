@@ -711,6 +711,16 @@ export class ClaudeWebExecutor extends BaseExecutor {
 
       // Create the response; for streaming, wrap the body so the semaphore releases
       // only after the stream is fully consumed/cancelled/errored.
+      const rawTools = (body as Record<string, unknown> | undefined)?.tools;
+      const declaredToolNames = Array.isArray(rawTools)
+        ? (rawTools as Array<Record<string, unknown>>)
+            .map((t) => {
+              if (typeof t?.name === "string") return t.name;
+              const fn = t?.function as Record<string, unknown> | undefined;
+              return typeof fn?.name === "string" ? fn.name : "";
+            })
+            .filter(Boolean)
+        : undefined;
       const response = await createClaudeWebResponse(transportResult.body, {
         model,
         stream,
@@ -719,6 +729,7 @@ export class ClaudeWebExecutor extends BaseExecutor {
         onFailure: () => invalidateClaudeWebTurn(turn),
         log,
         minimalResponse,
+        declaredToolNames,
       });
 
       // If streaming, the response body is a ReadableStream. Wrap it with finalize

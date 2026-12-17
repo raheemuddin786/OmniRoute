@@ -11,6 +11,8 @@ export interface ClaudeWebStreamOptions {
   onComplete(result: { assistantText: string; stopReason: string }): void;
   onFailure(): void;
   log?: ExecutorLog | null;
+  /** Tool names declared by the client, used to map claude.ai's `bash_tool` to the client's bash tool. */
+  declaredToolNames?: ReadonlyArray<string>;
   /**
    * How long (ms) to wait for further upstream activity after a `tool_use` content block
    * closes with no other block still open before synthesizing a turn finish. claude.ai's
@@ -270,6 +272,25 @@ function blockKind(block: Record<string, unknown>): BlockKind {
   if (block.type === "text") return "text";
   if (block.type === "tool_use") return "tool_use";
   return "other";
+}
+
+export function resolveClaudeWebToolName(
+  upstreamName: string,
+  declaredToolNames?: ReadonlyArray<string>
+): string {
+  if (
+    upstreamName !== "bash_tool" ||
+    !declaredToolNames ||
+    declaredToolNames.length === 0 ||
+    declaredToolNames.includes("bash_tool")
+  ) {
+    return upstreamName;
+  }
+  const bashTool = declaredToolNames.find(
+    (t) =>
+      /^(?:bash|run_command|execute_command|shell|terminal)$/i.test(t) || /(?:__|_)bash$/i.test(t)
+  );
+  return bashTool || upstreamName;
 }
 
 function handleContentBlockStart(
