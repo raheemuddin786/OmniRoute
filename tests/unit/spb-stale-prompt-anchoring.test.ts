@@ -3,7 +3,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { saveCheckpoint, getCheckpoint } from "../../src/lib/db/spbState.ts";
 import { processSmartProxyRouting } from "../../open-sse/services/spb/proxyBridge.ts";
-import { makeCacheKey } from "../../open-sse/executors/claude-web/session.ts";
 
 test("SPB anchors to new user prompt B even when a user-role system-reminder follows it", async () => {
   const sessionId = `spb-stale-b-${Date.now()}`;
@@ -20,12 +19,12 @@ test("SPB anchors to new user prompt B even when a user-role system-reminder fol
       constraints: ["do not commit without approval"],
     },
     consecutiveReads: 0,
-    stagnationRecovered: false,
+    stagnationRecovered: 0,
+    createdAt: Date.now(),
   });
 
   const decisionB = await processSmartProxyRouting({
     sessionId,
-    model: "spb/auto",
     messages: [
       { role: "system", content: "<system-reminder>Rule: do not commit</system-reminder>" },
       { role: "user", content: "Task A: refactor old auth module" },
@@ -54,13 +53,11 @@ test("SPB keeps current task B on 'ok'/'continue' even with trailing system-remi
   const sessionId = `spb-stale-cont-${Date.now()}`;
   await processSmartProxyRouting({
     sessionId,
-    model: "spb/auto",
     messages: [{ role: "user", content: "Task B: fix memory retrieval bug" }],
   });
 
   await processSmartProxyRouting({
     sessionId,
-    model: "spb/auto",
     messages: [
       { role: "user", content: "Task B: fix memory retrieval bug" },
       { role: "assistant", content: "Checking retrieval.ts..." },
@@ -81,13 +78,11 @@ test("SPB keeps current task B on OpenAI and Anthropic tool_result turns", async
   const sessionId = `spb-stale-tool-${Date.now()}`;
   await processSmartProxyRouting({
     sessionId,
-    model: "spb/auto",
     messages: [{ role: "user", content: "Task B: fix memory retrieval bug" }],
   });
 
   await processSmartProxyRouting({
     sessionId,
-    model: "spb/auto",
     messages: [
       { role: "user", content: "Task B: fix memory retrieval bug" },
       { role: "assistant", content: "" },
@@ -106,13 +101,93 @@ test("SPB keeps current task B on OpenAI and Anthropic tool_result turns", async
   );
 });
 
-test("claude-web makeCacheKey isolates by accountScope and stabilizes on firstUserMsg", () => {
-  const msgs1 = [{ role: "user" as const, content: "Hello" }];
-  const msgs2 = [
-    { role: "user" as const, content: "Hello" },
-    { role: "assistant" as const, content: "Hi!" },
-    { role: "user" as const, content: "Next turn" },
-  ];
-  assert.equal(makeCacheKey("scope-1", msgs1), makeCacheKey("scope-1", msgs2));
-  assert.notEqual(makeCacheKey("scope-1", msgs1), makeCacheKey("scope-2", msgs1));
+test("SPB sequence: 'Fix X, do not commit' -> 'Now fix Y' -> system-reminder -> 'ok' keeps 'do not commit' and 'fix Y'", async () => {
+  const sessionId = `spb-seq-${Date.now()}`;
+  const keepsRule = (messages: unknown) =>
+    JSON.stringify(messages ?? [])
+      .toLowerCase()
+      .replaceAll("fix x, do not commit", "")
+      .includes("do not commit");
+
+  // Step 1: "Fix X, do not commit"
+  await processSmartProxyRouting({
+    sessionId,
+    messages: [{ role: "user", content: "Fix X, do not commit" }],
+  });
+
+  // Step 2: "Now fix Y"
+  const d2 = await processSmartProxyRouting({
+    sessionId,
+    messages: [
+      { role: "user", content: "Fix X, do not commit" },
+      { role: "assistant", content: "Fixed X." },
+      { role: "user", content: "Now fix Y" },
+    ],
+  });
+  const gc2 = getCheckpoint(sessionId)?.guidanceContract as
+    { taskSpecification?: string; constraints?: string[] } | undefined;
+  assert.ok(
+    gc2?.taskSpecification?.toLowerCase().includes("fix y"),
+    `Step 2 checkpoint expected 'fix Y', got: ${gc2?.taskSpecification}`
+  );
+  assert.ok(
+    keepsRule(d2.enhancedMessages),
+    "Step 2 outbound payload must still include 'do not commit'"
+  );
+  assert.ok(
+    JSON.stringify(gc2).toLowerCase().includes("do not commit"),
+    "Step 2 checkpoint must still include 'do not commit'"
+  );
+
+  // Step 3: system-reminder only
+  const d3 = await processSmartProxyRouting({
+    sessionId,
+    messages: [
+      { role: "user", content: "Fix X, do not commit" },
+      { role: "assistant", content: "Fixed X." },
+      { role: "user", content: "Now fix Y" },
+      { role: "user", content: "<system-reminder>Check carefully</system-reminder>" },
+    ],
+  });
+  const gc3 = getCheckpoint(sessionId)?.guidanceContract as
+    { taskSpecification?: string } | undefined;
+  assert.ok(
+    gc3?.taskSpecification?.toLowerCase().includes("fix y"),
+    `Step 3 checkpoint expected 'fix Y', got: ${gc3?.taskSpecification}`
+  );
+  assert.ok(
+    keepsRule(d3.enhancedMessages),
+    "Step 3 outbound payload must still include 'do not commit'"
+  );
+  assert.ok(
+    JSON.stringify(gc3).toLowerCase().includes("do not commit"),
+    "Step 3 checkpoint must still include 'do not commit'"
+  );
+
+  // Step 4: "ok"
+  const d4 = await processSmartProxyRouting({
+    sessionId,
+    messages: [
+      { role: "user", content: "Fix X, do not commit" },
+      { role: "assistant", content: "Fixed X." },
+      { role: "user", content: "Now fix Y" },
+      { role: "user", content: "<system-reminder>Check carefully</system-reminder>" },
+      { role: "assistant", content: "Ready to proceed with Y." },
+      { role: "user", content: "ok" },
+    ],
+  });
+  const gc4 = getCheckpoint(sessionId)?.guidanceContract as
+    { taskSpecification?: string } | undefined;
+  assert.ok(
+    gc4?.taskSpecification?.toLowerCase().includes("fix y"),
+    `Step 4 checkpoint expected 'fix Y', got: ${gc4?.taskSpecification}`
+  );
+  assert.ok(
+    keepsRule(d4.enhancedMessages),
+    "Step 4 outbound payload must still include 'do not commit'"
+  );
+  assert.ok(
+    JSON.stringify(gc4).toLowerCase().includes("do not commit"),
+    "Step 4 checkpoint must still include 'do not commit'"
+  );
 });

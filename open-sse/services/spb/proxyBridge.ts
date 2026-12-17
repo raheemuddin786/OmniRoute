@@ -859,11 +859,15 @@ export async function processSmartProxyRouting(
       : (existingCheckpoint?.guidanceContract as GuidanceContract | undefined)?.instructions || [];
 
     if (isNewUserTurn && activeGuidanceContract) {
+      const prevSpecification = activeGuidanceContract.taskSpecification;
       activeGuidanceContract = {
         ...activeGuidanceContract,
         taskSpecification: rootTaskSpecification,
         instructions: Array.from(
-          new Set([...(activeGuidanceContract.instructions || []), rootTaskSpecification])
+          new Set([
+            ...(activeGuidanceContract.instructions || []).filter((i) => i !== prevSpecification),
+            rootTaskSpecification,
+          ])
         ),
       };
       tierAssignment.guidanceContract = activeGuidanceContract;
