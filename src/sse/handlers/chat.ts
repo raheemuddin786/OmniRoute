@@ -223,6 +223,7 @@ import { registerCrofUsageFetcher } from "@omniroute/open-sse/services/crofUsage
 import { registerDeepseekQuotaFetcher } from "@omniroute/open-sse/services/deepseekQuotaFetcher.ts";
 import type { SpbRoutingDecision } from "@omniroute/open-sse/services/spb/proxyBridge";
 import type { TaskPhase } from "@omniroute/open-sse/services/spb/intentAnalyzer";
+import { validateTier3Execution } from "@omniroute/open-sse/services/spb/tieredRegistry";
 import {
   registerMoonshotQuotaFetcher,
   registerMoonshotFetchersForNodes,

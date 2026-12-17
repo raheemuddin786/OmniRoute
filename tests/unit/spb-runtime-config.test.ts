@@ -4,6 +4,7 @@ import { setTierConfig, getTierConfig } from "../../open-sse/services/tierResolv
 import {
   selectModelTier,
   detectAndRecoverFromStagnation,
+  validateTier3Execution,
 } from "../../open-sse/services/spb/tieredRegistry";
 import { shouldTriggerZeroLossFallback } from "../../open-sse/services/spb/proxyBridge";
 import { evaluateResponseIntent } from "../../open-sse/services/spb/outboundEvaluator";
@@ -119,4 +120,46 @@ test("SPB Runtime Config: dynamically updates minResponseLength for outbound eva
     false,
     "Should not flag response above custom minResponseLength"
   );
+});
+
+test("validateTier3Execution: returns valid when guidanceContract present for Tier 3", () => {
+  const result = validateTier3Execution(
+    "CODE_GENERATION",
+    true,
+    {
+      supervisorTier: "tier_2_resilient",
+      taskSpecification: "Test task",
+      constraints: [],
+      instructions: [],
+      targetFiles: [],
+    },
+    "tier_3_local"
+  );
+  assert.equal(result.isValid, true);
+  assert.equal(result.tier, "tier_3_local");
+});
+
+test("validateTier3Execution: escalates to Tier 2 when guidanceContract missing for Tier 3", () => {
+  const result = validateTier3Execution("CODE_GENERATION", true, undefined, "tier_3_local");
+  assert.equal(result.isValid, false);
+  assert.equal(result.tier, "tier_2_resilient");
+  assert.ok(result.reason?.includes("GuidanceContract from supervisor tiers"));
+});
+
+test("validateTier3Execution: escalates for Tier 3 without guidanceContract in INSPECTION_SYNTHESIS", () => {
+  const result = validateTier3Execution("INSPECTION_SYNTHESIS", false, undefined, "tier_3_local");
+  assert.equal(result.isValid, false);
+  assert.equal(result.tier, "tier_2_resilient");
+});
+
+test("validateTier3Execution: escalates for Tier 3 without guidanceContract in FAST_REFACTOR", () => {
+  const result = validateTier3Execution("FAST_REFACTOR", false, undefined, "tier_3_local");
+  assert.equal(result.isValid, false);
+  assert.equal(result.tier, "tier_2_resilient");
+});
+
+test("validateTier3Execution: escalates for Tier 3 without guidanceContract in DETERMINISTIC_ROUTING", () => {
+  const result = validateTier3Execution("DETERMINISTIC_ROUTING", false, undefined, "tier_3_local");
+  assert.equal(result.isValid, false);
+  assert.equal(result.tier, "tier_2_resilient");
 });

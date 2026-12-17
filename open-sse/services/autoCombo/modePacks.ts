@@ -88,11 +88,8 @@ export const MODE_PACKS: Record<string, ScoringWeights> = {
   },
   // #4235 `:reliable` — prioritize healthy, low-variance providers (high availability).
   // health (circuit-breaker) + stability (latency std-dev) dominate; weights sum to ~1.0.
-  // Tier affinity/specificity raised from 0 → 0.12/0.06 so that complexity-aware routing
-  // (buildComplexityRoutingHint, #13386) can override flash-lite selection when
-  // minTier=premium and tools=true — health+stability still dominate but no longer
-  // completely suppress tier-based expert model preference. Redistributed from health
-  // (0.3524→0.2324) and stability (0.1905→0.1305). Weights sum preserved at 0.9999.
+  // tierAffinity set to 0 per ADR-0026 to prevent mode-pack reliability inversion
+  // where high-complexity tasks routed to low-capability tier_3_local models.
   "reliability-first": {
     quota: 0.1133,
     health: 0.2324,
