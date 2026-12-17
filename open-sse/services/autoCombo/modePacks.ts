@@ -101,7 +101,7 @@ export const MODE_PACKS: Record<string, ScoringWeights> = {
     taskFit: 0.0952,
     stability: 0.1305,
     tierPriority: 0.0276,
-    tierAffinity: 0.12,
+    tierAffinity: 0,
     specificityMatch: 0.06,
     contextAffinity: 0,
     sessionAvailability: 0.0476,
