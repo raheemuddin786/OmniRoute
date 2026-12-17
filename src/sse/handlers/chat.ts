@@ -1,7 +1,5 @@
-import { intersectAllowedConnectionIds } from "./chat/connectionConstraints.ts";
 import {
   getTierConfig,
-  resolveVirtualTierModels,
   isSpbProfileTarget,
   extractSpbProfileName,
 } from "@omniroute/open-sse/services/tierResolver";
@@ -24,14 +22,12 @@ import {
   getProviderCredentialsWithQuotaPreflight,
   markAccountUnavailable,
   buildExhaustionOptions,
-  isValidApiKey,
   extractSessionAffinityKey,
 } from "../services/auth";
 import { resolveClientApiKey } from "../services/clientApiKeyResolver";
 import {
   getRuntimeProviderProfile,
   clearModelLock,
-  lockModel,
   recordModelLockoutFailure,
   isDailyQuotaExhausted,
   isAccountUnavailable,
@@ -58,7 +54,6 @@ import { applyNoThinkingAlias } from "@omniroute/open-sse/utils/noThinkingAlias.
 import { resolveCcDiscoveryAliasStrip } from "@/lib/ccDiscoveryAliasResolve";
 import { handleComboChat, shouldSkipConnDisable } from "@omniroute/open-sse/services/combo.ts";
 import type { ComboLike, SingleModelTarget } from "@omniroute/open-sse/services/combo/types.ts";
-import { mergeAbortSignals } from "@omniroute/open-sse/executors/base.ts";
 import { resolveRequestAutoControls } from "@omniroute/open-sse/services/autoCombo/requestControls.ts";
 import { isVerifiedNativeCodexRequest } from "@omniroute/open-sse/config/codexIdentity.ts";
 import { resolveCompressionSettings } from "@omniroute/open-sse/handlers/chatCore/compressionSettings.ts";
@@ -123,7 +118,6 @@ import {
   comboTargetCredentialProviderId,
   checkPipelineGates,
   checkResourcePressureBeforeProviderWork,
-  executeChatWithBreaker,
   findShadowedCompatibleNode,
   handleNoCredentials,
   safeResolveProxy,
@@ -188,12 +182,10 @@ import { markQuotaHealthy } from "../../domain/quotaCache";
 import { resolveForcedConnectionForCredentialPool } from "../services/sessionAffinityPin.ts";
 import { RequestTelemetry, recordTelemetry } from "../../shared/utils/requestTelemetry";
 import { generateRequestId } from "../../shared/utils/requestId";
-import { logAuditEvent } from "../../lib/compliance/index";
 import { enforceApiKeyPolicy } from "../../shared/utils/apiKeyPolicy";
 import { rejectIfMeteredBudgetExceeded } from "@/lib/usage/meteredBudgetPolicy";
 import { hasProviderQuotaBypassScope } from "../../shared/constants/apiKeyPolicyScopes";
 import { isMicrosoftDesignerWebProviderRetiredError } from "../../shared/constants/designerWebRetirement";
-import { cloneBoundedForLog } from "@omniroute/open-sse/utils/requestLogger.ts";
 import { handleInternalUsageCommand } from "@/lib/usage/internalUsageCommand";
 import {
   applyTaskAwareRouting,
@@ -224,6 +216,7 @@ import { registerDeepseekQuotaFetcher } from "@omniroute/open-sse/services/deeps
 import type { SpbRoutingDecision } from "@omniroute/open-sse/services/spb/proxyBridge";
 import type { TaskPhase } from "@omniroute/open-sse/services/spb/intentAnalyzer";
 import { validateTier3Execution } from "@omniroute/open-sse/services/spb/tieredRegistry";
+import { resolveTierCandidateModels } from "@omniroute/open-sse/services/spbFreeTierAutoConfig.ts";
 import {
   registerMoonshotQuotaFetcher,
   registerMoonshotFetchersForNodes,
@@ -460,7 +453,7 @@ function createLiveStreamRepetitionGuard(): TransformStream<Uint8Array, Uint8Arr
                       } else {
                         controller.enqueue(encoder.encode("data: [DONE]\n\n"));
                       }
-                      controller.close();
+                      controller.terminate();
                       return;
                     }
                   }
@@ -555,7 +548,7 @@ async function applySpbOutboundZeroLoss(
     }
 
     const { getTierConfig } = await import("@omniroute/open-sse/services/tierResolver");
-    const activeProfileName = runtimeOpts?.spbProfile || spbDecision?.spbProfile || "default";
+    const activeProfileName = runtimeOpts?.spbProfile || "default";
     const activeProfileConfig = getTierConfig(activeProfileName);
     const dynamicMaxReprompts = activeProfileConfig?.spbConfig?.maxReprompts ?? 2;
     const hasActiveLedger = Boolean(spbDecision?.intent?.guidanceContract?.intents?.length);
@@ -597,8 +590,6 @@ async function applySpbOutboundZeroLoss(
                   combo.strategy,
                   false
                 ),
-              sessionId,
-              sessionAffinityKey: runtimeOpts.sessionAffinityKey || sessionId,
               log,
             });
           }
@@ -1755,15 +1746,20 @@ async function handleChatImplementation(
       }
 
       // Fallback: If no custom model is configured in the tier, resolve candidates dynamically
-      // from free tier models or dynamic provider mapping (e.g. resolveVirtualTierModels)
-      if (!selectedTarget) {
+      // from auto-discovered free tier models (resolveTierCandidateModels honors onlyFreeTierModels).
+      // Skip dynamic discovery when tierMode is "user" — user mode means only manually configured models.
+      if (!selectedTarget && tierMode !== "user") {
         let dynamicCandidates: string[] = [];
         try {
-          dynamicCandidates = resolveVirtualTierModels(activeTier);
+          dynamicCandidates = resolveTierCandidateModels(tierKey, [], {
+            onlyFreeTierModels: currentTierConfig?.onlyFreeTierModels === true,
+            tierMode,
+            tierProviders: currentTierConfig?.tierProviders?.[tierKey] || [],
+          });
         } catch (err) {
           log.error(
             "SPB",
-            `resolveVirtualTierModels(${activeTier}) failed: ${err instanceof Error ? err.message : String(err)}`
+            `resolveTierCandidateModels(${tierKey}) failed: ${err instanceof Error ? err.message : String(err)}`
           );
         }
         if (dynamicCandidates.length > 0) {
@@ -4142,7 +4138,6 @@ async function handleSingleModelChat(
       // already apply.
       if (shouldFallback && !hasForcedConnection) {
         if (Number.isFinite(cooldownMs) && cooldownMs > 0) {
-          lastCooldownMs = cooldownMs;
           requestRetryLastCooldownMs = cooldownMs;
         }
         log.warn("AUTH", `Account ${accountId}... unavailable (${result.status}), trying fallback`);
