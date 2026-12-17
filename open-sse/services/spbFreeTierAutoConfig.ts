@@ -479,6 +479,48 @@ export function discoverAvailableFreeTierModels(): FreeTierDiscoveredModel[] {
     // Non-fatal if DB queries fail
   }
 
+  // Also discover live :free / free-tier models from active syncedAvailableModels (e.g. cline, kilocode)
+  try {
+    const getDbInstance = lazyRequire("../../src/lib/db/core").getDbInstance;
+    const db = getDbInstance();
+    const activeConnRows = db
+      .prepare("SELECT id FROM provider_connections WHERE is_active = 1")
+      .all() as Array<{ id?: string }>;
+    const activeConnIds = new Set(activeConnRows.map((r) => r.id).filter(Boolean));
+    const syncedRows = db
+      .prepare("SELECT key, value FROM key_value WHERE namespace = 'syncedAvailableModels'")
+      .all() as Array<{ key?: string; value?: string }>;
+    for (const row of syncedRows) {
+      if (!row.key || !row.value) continue;
+      const [rawProvider, connId] = row.key.split(":");
+      const prov = rawProvider.toLowerCase().trim();
+      if (!activeProviders.has(prov)) continue;
+      if (connId && !activeConnIds.has(connId)) continue;
+      let list: Array<{ id?: string; name?: string }> = [];
+      try {
+        list = JSON.parse(row.value);
+      } catch {
+        continue;
+      }
+      for (const item of list) {
+        if (!item.id) continue;
+        const key = `${prov}/${item.id}`;
+        if (seen.has(key)) continue;
+        if (!isFreeModelTarget(key)) continue;
+        seen.add(key);
+        results.push({
+          provider: prov,
+          model: item.id,
+          displayName: item.name || item.id,
+          tier: classifyFreeModelTier(item.id, prov),
+          capabilities: { toolCall: true },
+        });
+      }
+    }
+  } catch {
+    // Ignore DB errors when discovering live synced free models
+  }
+
   return results;
 }
 
