@@ -576,7 +576,7 @@ export function resolveTierCandidateModels(
       if (!row.key || !row.value) continue;
       const [rawProvider, connId] = row.key.split(":");
       const prov = rawProvider.toLowerCase().trim();
-      if (connId && activeConnIds.size > 0 && !activeConnIds.has(connId)) continue;
+      if (connId && !activeConnIds.has(connId)) continue;
       try {
         const list = JSON.parse(row.value) as Array<{ id?: string }>;
         const set = syncedByProvider.get(prov) ?? new Set<string>();
