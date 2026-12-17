@@ -42,7 +42,10 @@ describe("claude-web session continuation, attachment scoping, and 502 retry gua
 
     assert.equal(turn2.conversationId, turn1.conversationId);
     assert.equal(turn2.payload.create_conversation_params, undefined);
-    assert.equal(turn2.payload.prompt, "Now summarize them");
+    assert.ok(turn2.payload.prompt.includes("found 3 matches"));
+    assert.ok(turn2.payload.prompt.includes("Now summarize them"));
+    assert.ok(!turn2.payload.prompt.includes("Check index.html"));
+    assert.ok(!turn2.payload.prompt.includes("Running grep now"));
   });
 
   it("extracts attachments/images only from the current turn when continuing an existing conversation", () => {

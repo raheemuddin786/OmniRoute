@@ -173,10 +173,30 @@ export function makeCacheKey(
   accountScope: string,
   messages: ReadonlyArray<NormalizedMessage>
 ): string {
-  // Key on the whole transcript. A shared first message must not join two chats.
-  // A miss is safe: the turn starts a new conversation with the recovery prompt.
-  const transcript = JSON.stringify(messages.map(({ role, content }) => [role, content]));
-  return hash(`${accountScope}:${transcript}`);
+  const firstUserMsg = messages.find((m) => m.role === "user");
+  const stableAnchor = firstUserMsg
+    ? `${firstUserMsg.content.length}:${firstUserMsg.content}`
+    : "empty";
+  return hash(`${accountScope}:${stableAnchor}`);
+}
+
+function isTranscriptPrefix(
+  cachedTranscript: ReadonlyArray<NormalizedMessage> | undefined,
+  history: ReadonlyArray<NormalizedMessage>
+): boolean {
+  if (!cachedTranscript || cachedTranscript.length === 0) return true;
+  const cachedNonSystem = cachedTranscript.filter((m) => m.role !== "system");
+  const historyNonSystem = history.filter((m) => m.role !== "system");
+  if (historyNonSystem.length < cachedNonSystem.length) return false;
+  for (let i = 0; i < cachedNonSystem.length; i++) {
+    if (
+      historyNonSystem[i].role !== cachedNonSystem[i].role ||
+      historyNonSystem[i].content !== cachedNonSystem[i].content
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function lookupCache(key: string): CachedClaudeWebConversation | null {
@@ -445,7 +465,15 @@ function resolveCompletionConversation(
   history: ReadonlyArray<NormalizedMessage>
 ): CompletionConversationState {
   const lookupKey = makeCacheKey(context.accountScope, history);
-  const cached = lookupCache(lookupKey);
+  const rawCached = lookupCache(lookupKey);
+  const cached =
+    rawCached &&
+    isTranscriptPrefix(
+      (rawCached as { transcript?: ReadonlyArray<NormalizedMessage> }).transcript,
+      history
+    )
+      ? rawCached
+      : null;
   const cacheMatchesExplicitConversation =
     !context.explicitConversationId || cached?.conversationId === context.explicitConversationId;
   const cachedParent = cacheMatchesExplicitConversation ? cached?.parentMessageUuid : undefined;
@@ -548,7 +576,8 @@ export function commitClaudeWebTurn(turn: PreparedClaudeWebTurn, assistantText: 
     accountScope: turn.accountScope,
     conversationId: turn.conversationId,
     parentMessageUuid: turn.assistantMessageUuid,
-  });
+    transcript: completedTranscript,
+  } as Parameters<typeof rememberCache>[1]);
 }
 
 export function invalidateClaudeWebTurn(

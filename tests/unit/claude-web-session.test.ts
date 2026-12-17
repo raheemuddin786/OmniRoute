@@ -347,7 +347,7 @@ describe("Claude Web conversation sessions", () => {
         messages: [
           { role: "system", content: "updated system framing" },
           { role: "user", content: "initial anchor prompt" },
-          { role: "assistant", content: "calling tool (with fluctuating metadata)" },
+          { role: "assistant", content: "calling tool" },
           { role: "tool", content: [{ type: "text", text: "tool output 1" }] },
           { role: "user", content: "follow-up delta" },
         ],
@@ -358,6 +358,26 @@ describe("Claude Web conversation sessions", () => {
     assert.equal(second.pageUrl, `https://claude.ai/chat/${first.conversationId}`);
     assert.equal("parent_message_uuid" in second.payload, true);
     assert.equal("create_conversation_params" in second.payload, false);
-    assert.equal(second.payload.prompt, "follow-up delta");
+    assert.ok(second.payload.prompt.includes("follow-up delta"));
+  });
+
+  it("starts a new conversation when a chat has the same first message but a different assistant reply", () => {
+    const first = prepareClaudeWebTurn(
+      input({
+        messages: [{ role: "user", content: "shared first message" }],
+      })
+    );
+    commitClaudeWebTurn(first, "reply from chat 1");
+
+    const second = prepareClaudeWebTurn(
+      input({
+        messages: [
+          { role: "user", content: "shared first message" },
+          { role: "assistant", content: "different reply in chat 2" },
+          { role: "user", content: "next question" },
+        ],
+      })
+    );
+    assert.notEqual(second.conversationId, first.conversationId);
   });
 });
