@@ -116,6 +116,29 @@ export interface SpbRoutingDecision {
 
 const mtimeCache = new Map<string, { size: number; mtime: number; hash: string }>();
 
+/** True when a message holds only injected text (e.g. system-reminder), with no human words. */
+function isReminderOnly(content: unknown): boolean {
+  const parts: unknown[] = Array.isArray(content) ? content : [{ type: "text", text: content }];
+  const texts: string[] = [];
+  for (const part of parts) {
+    const p = part as { type?: unknown; text?: unknown } | null;
+    if (p?.type !== "text" || typeof p.text !== "string") return false;
+    texts.push(p.text);
+  }
+  return texts.some((t) => t.trim()) && texts.every((t) => !cleanUserInstruction(t));
+}
+
+/** True when the whole message is a short "ok" / "continue" style resume. */
+function isContinuationMessage(text: string): boolean {
+  const t = cleanUserInstruction(text).trim();
+  return (
+    t.length <= 50 &&
+    /^(?:ok|yes|proceed|continue|carry on|go ahead|sure|fine|yep|done|next|compact)(?:\s+(?:please|next|now|with that|further|ahead|with changes|thanks|thank you))?[\s!.]*$/i.test(
+      t
+    )
+  );
+}
+
 export function snapshotWorkingTreeDirtyFiles(cwd?: string): {
   files: string[];
   hashes: Record<string, string>;
@@ -291,6 +314,7 @@ export async function processSmartProxyRouting(
     let isLastUserArrayContent = false;
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i]?.role === "user") {
+        if (isReminderOnly(messages[i].content)) continue;
         lastUserIndex = i;
         const c = messages[i].content;
         if (typeof c === "string") {
@@ -308,7 +332,8 @@ export async function processSmartProxyRouting(
                 "text" in p &&
                 typeof (p as { text: unknown }).text === "string"
             )
-            .map((p) => p.text);
+            .map((p) => p.text)
+            .filter((t) => cleanUserInstruction(t).length > 0);
           lastUserText = textBlocks.join("\n");
         }
         break;
@@ -487,12 +512,7 @@ export async function processSmartProxyRouting(
     // Gap 4: Only reset stagnation on genuine short continuation messages, not on frustrated
     // corrections that happen to include "ok" or "yes" mid-sentence.
     // The pattern must be the ENTIRETY (or near-entirety) of the message — not buried in prose.
-    const lastUserTrimmed = lastUserText.trim();
-    const isContinuationResume =
-      lastUserTrimmed.length <= 50 &&
-      /^(?:ok|yes|proceed|continue|carry on|go ahead|sure|fine|yep|done|next|compact)(?:\s+(?:please|next|now|with that|further|ahead|with changes|thanks|thank you))?[\s!.]*$/i.test(
-        lastUserTrimmed
-      );
+    const isContinuationResume = isContinuationMessage(lastUserText);
 
     if (isContinuationResume) {
       // Session continuation / resume: reset read counter so a fresh inspection cycle begins
@@ -802,17 +822,12 @@ export async function processSmartProxyRouting(
                 .join("\n")
             : "";
       const cleaned = cleanUserInstruction(rawText);
-      if (cleaned.length > 0) {
+      if (cleaned.length > 0 && !isContinuationMessage(cleaned)) {
         latestRealUserInstruction = cleaned;
         break;
       }
     }
 
-    const isLatestContinuation =
-      latestRealUserInstruction.length <= 50 &&
-      /^(?:ok|yes|proceed|continue|carry on|go ahead|sure|fine|yep|done|next|compact)(?:\s+(?:please|next|now|with that|further|ahead|with changes|thanks|thank you))?[\s!.]*$/i.test(
-        latestRealUserInstruction
-      );
     const lastMsg = messages[messages.length - 1];
     const lastParts: unknown[] | null = Array.isArray(lastMsg?.content) ? lastMsg.content : null;
     const isToolResultTurn =
@@ -823,22 +838,36 @@ export async function processSmartProxyRouting(
           (p: unknown) =>
             p && typeof p === "object" && (p as Record<string, unknown>).type === "tool_result"
         ));
+    const priorSpecification = (
+      existingCheckpoint?.guidanceContract as GuidanceContract | undefined
+    )?.taskSpecification;
     const isNewUserTurn =
       latestRealUserInstruction.length > 0 &&
+      latestRealUserInstruction !== priorSpecification &&
       !isContinuationResume &&
-      !isLatestContinuation &&
       !isToolResultTurn;
 
     const rootTaskSpecification = isNewUserTurn
       ? latestRealUserInstruction
       : (existingCheckpoint?.guidanceContract as GuidanceContract | undefined)?.taskSpecification ||
-        (intent.originalPrompt ? cleanUserInstruction(intent.originalPrompt) : "") ||
         latestRealUserInstruction ||
+        (intent.originalPrompt ? cleanUserInstruction(intent.originalPrompt) : "") ||
         "Supervised autonomous execution";
 
     const priorInstructions = isNewUserTurn
       ? []
       : (existingCheckpoint?.guidanceContract as GuidanceContract | undefined)?.instructions || [];
+
+    if (isNewUserTurn && activeGuidanceContract) {
+      activeGuidanceContract = {
+        ...activeGuidanceContract,
+        taskSpecification: rootTaskSpecification,
+        instructions: Array.from(
+          new Set([...(activeGuidanceContract.instructions || []), rootTaskSpecification])
+        ),
+      };
+      tierAssignment.guidanceContract = activeGuidanceContract;
+    }
 
     if (isStagnant) {
       // Refresh GuidanceContract with anti-stagnation execution constraints while preserving root task
@@ -1197,6 +1226,8 @@ export async function processSmartProxyRouting(
               if (
                 !replacedText &&
                 part &&
+                !isReminderOnly([part]) &&
+                part &&
                 typeof part === "object" &&
                 (part as Record<string, unknown>).type === "text" &&
                 typeof (part as Record<string, unknown>).text === "string"
@@ -1407,6 +1438,8 @@ export async function processSmartProxyRouting(
               targetMsg.content = targetMsg.content.map((part) => {
                 if (
                   !replacedText &&
+                  part &&
+                  !isReminderOnly([part]) &&
                   part &&
                   typeof part === "object" &&
                   (part as Record<string, unknown>).type === "text" &&
