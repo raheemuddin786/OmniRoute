@@ -772,18 +772,68 @@ export async function processSmartProxyRouting(
       normalizedGuidanceContract ||
       (existingCheckpoint?.guidanceContract as GuidanceContract | undefined);
 
-    // Root instruction preservation: on a new human user prompt (not a tool-result turn or
-    // continuation resume), anchor to the current user prompt instead of a superseded checkpoint.
-    const currentUserInstruction = cleanUserInstruction(lastUserText);
-    const isToolResultTurn = messages.length > 0 && messages[messages.length - 1]?.role === "tool";
+    // Root instruction preservation: find the latest real human instruction (skipping
+    // system-reminder-only messages and tool_result turns) so a trailing reminder
+    // never causes a fallback to an older prompt, while "ok"/"continue" keep the current task.
+    let latestRealUserInstruction = "";
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m?.role !== "user") continue;
+      const parts: unknown[] | null = Array.isArray(m.content) ? m.content : null;
+      if (
+        parts &&
+        parts.every(
+          (p: unknown) =>
+            p && typeof p === "object" && (p as Record<string, unknown>).type === "tool_result"
+        )
+      ) {
+        continue;
+      }
+      const rawText =
+        typeof m.content === "string"
+          ? m.content
+          : parts
+            ? parts
+                .filter(
+                  (p: unknown) =>
+                    p && typeof p === "object" && (p as Record<string, unknown>).type === "text"
+                )
+                .map((p: unknown) => String((p as Record<string, unknown>).text ?? ""))
+                .join("\n")
+            : "";
+      const cleaned = cleanUserInstruction(rawText);
+      if (cleaned.length > 0) {
+        latestRealUserInstruction = cleaned;
+        break;
+      }
+    }
+
+    const isLatestContinuation =
+      latestRealUserInstruction.length <= 50 &&
+      /^(?:ok|yes|proceed|continue|carry on|go ahead|sure|fine|yep|done|next|compact)(?:\s+(?:please|next|now|with that|further|ahead|with changes|thanks|thank you))?[\s!.]*$/i.test(
+        latestRealUserInstruction
+      );
+    const lastMsg = messages[messages.length - 1];
+    const lastParts: unknown[] | null = Array.isArray(lastMsg?.content) ? lastMsg.content : null;
+    const isToolResultTurn =
+      lastMsg?.role === "tool" ||
+      (lastMsg?.role === "user" &&
+        lastParts !== null &&
+        lastParts.every(
+          (p: unknown) =>
+            p && typeof p === "object" && (p as Record<string, unknown>).type === "tool_result"
+        ));
     const isNewUserTurn =
-      currentUserInstruction.length > 0 && !isContinuationResume && !isToolResultTurn;
+      latestRealUserInstruction.length > 0 &&
+      !isContinuationResume &&
+      !isLatestContinuation &&
+      !isToolResultTurn;
 
     const rootTaskSpecification = isNewUserTurn
-      ? currentUserInstruction
+      ? latestRealUserInstruction
       : (existingCheckpoint?.guidanceContract as GuidanceContract | undefined)?.taskSpecification ||
         (intent.originalPrompt ? cleanUserInstruction(intent.originalPrompt) : "") ||
-        currentUserInstruction ||
+        latestRealUserInstruction ||
         "Supervised autonomous execution";
 
     const priorInstructions = isNewUserTurn
