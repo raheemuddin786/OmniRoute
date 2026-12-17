@@ -453,7 +453,7 @@ function createLiveStreamRepetitionGuard(): TransformStream<Uint8Array, Uint8Arr
                       } else {
                         controller.enqueue(encoder.encode("data: [DONE]\n\n"));
                       }
-                      controller.terminate();
+                      controller.close();
                       return;
                     }
                   }
@@ -548,7 +548,7 @@ async function applySpbOutboundZeroLoss(
     }
 
     const { getTierConfig } = await import("@omniroute/open-sse/services/tierResolver");
-    const activeProfileName = runtimeOpts?.spbProfile || "default";
+    const activeProfileName = runtimeOpts?.spbProfile || spbDecision?.spbProfile || "default";
     const activeProfileConfig = getTierConfig(activeProfileName);
     const dynamicMaxReprompts = activeProfileConfig?.spbConfig?.maxReprompts ?? 2;
     const hasActiveLedger = Boolean(spbDecision?.intent?.guidanceContract?.intents?.length);
@@ -590,6 +590,8 @@ async function applySpbOutboundZeroLoss(
                   combo.strategy,
                   false
                 ),
+              sessionId,
+              sessionAffinityKey: runtimeOpts.sessionAffinityKey || sessionId,
               log,
             });
           }
