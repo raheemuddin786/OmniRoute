@@ -1538,7 +1538,7 @@
   },
   "src/sse/handlers/chat.ts": {
     "@typescript-eslint/no-unused-vars": {
-      "count": 8
+      "count": 1
     }
   },
   "tests/benchmarks/pipeline-accuracy.test.ts": {
