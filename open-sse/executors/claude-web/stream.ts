@@ -226,6 +226,7 @@ interface ProtocolState {
   openBlocks: Map<number, BlockKind>;
   toolBlocks: Map<number, ToolBlockInfo>;
   stopReason: string;
+  declaredToolNames?: ReadonlyArray<string>;
 }
 
 function protocolFailure(state: ProtocolState, message: string): never {
@@ -307,7 +308,8 @@ function handleContentBlockStart(
 
   if (kind === "tool_use") {
     const id = typeof contentBlock.id === "string" ? contentBlock.id : "";
-    const name = typeof contentBlock.name === "string" ? contentBlock.name : "";
+    const rawName = typeof contentBlock.name === "string" ? contentBlock.name : "";
+    const name = resolveClaudeWebToolName(rawName, state.declaredToolNames);
     let initialInput = "";
     if (contentBlock.input !== undefined) {
       try {
@@ -512,13 +514,15 @@ async function readNextFrame(
 async function* parseClaudeWebEvents(
   source: ReadableStream<Uint8Array>,
   control: StreamControl,
-  toolUseIdleFinishMs: number = DEFAULT_TOOL_USE_IDLE_FINISH_MS
+  toolUseIdleFinishMs: number = DEFAULT_TOOL_USE_IDLE_FINISH_MS,
+  declaredToolNames?: ReadonlyArray<string>
 ): AsyncGenerator<SemanticEvent, void, void> {
   const state: ProtocolState = {
     phase: "awaiting_message",
     openBlocks: new Map(),
     toolBlocks: new Map(),
     stopReason: "end_turn",
+    declaredToolNames,
   };
   // Manually driven (not `for await`) so a tool_use idle finish can race the next upstream
   // frame against a timer. That gives up the language's automatic IteratorClose-on-exit, so
@@ -670,7 +674,12 @@ async function createBufferedResponse(
   const control: StreamControl = { reader: null, cancelled: false };
 
   try {
-    for await (const event of parseClaudeWebEvents(source, control, options.toolUseIdleFinishMs)) {
+    for await (const event of parseClaudeWebEvents(
+      source,
+      control,
+      options.toolUseIdleFinishMs,
+      options.declaredToolNames
+    )) {
       if (event.kind === "content") assistantText += event.text;
       if (event.kind === "reasoning") reasoningText += event.text;
       if (event.kind === "tool_call") {
@@ -935,9 +944,12 @@ function createStreamingResponse(
     id: `chatcmpl-${randomUUID()}`,
     created: Math.floor(Date.now() / 1000),
     control,
-    iterator: parseClaudeWebEvents(source, control, options.toolUseIdleFinishMs)[
-      Symbol.asyncIterator
-    ](),
+    iterator: parseClaudeWebEvents(
+      source,
+      control,
+      options.toolUseIdleFinishMs,
+      options.declaredToolNames
+    )[Symbol.asyncIterator](),
     pendingChunks: [],
     assistantText: "",
     outcome: "pending",
