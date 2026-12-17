@@ -639,6 +639,9 @@ export function resolveTierCandidateModels(
         combinedFree.push(fm);
       }
     }
+    if (combinedFree.length === 0) {
+      return allVerifiedFreeModels.map((m) => `${m.provider}/${m.model}`);
+    }
     return combinedFree;
   }
 
@@ -650,5 +653,8 @@ export function resolveTierCandidateModels(
     }
   }
 
+  if (combined.length === 0) {
+    return allVerifiedFreeModels.map((m) => `${m.provider}/${m.model}`);
+  }
   return combined;
 }
