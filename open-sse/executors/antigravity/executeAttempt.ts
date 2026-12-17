@@ -168,7 +168,7 @@ export async function fetchAntigravityWithReadinessTimeout(
   init: FetchWithDispatcherOptions,
   timeoutMs = FETCH_TIMEOUT_MS,
   metadata?: HttpAttemptMetadata,
-  timing?: PhysicalSendTiming,
+  _timing?: unknown,
   clientProfile?: AntigravityClientProfile | null
 ): Promise<Response> {
   const fetcher = createAntigravityCliFetch(clientProfile, { provider: metadata?.provider });
@@ -181,9 +181,7 @@ export async function fetchAntigravityWithReadinessTimeout(
         connectionId: null,
         endpoint: "antigravity_generate",
       },
-      () => fetcher(url, init),
-      init.signal,
-      timing
+      () => fetcher(url, init)
     );
   }
 
@@ -205,9 +203,7 @@ export async function fetchAntigravityWithReadinessTimeout(
         connectionId: null,
         endpoint: "antigravity_generate",
       },
-      () => fetcher(url, { ...init, signal: combinedSignal }),
-      combinedSignal,
-      timing
+      () => fetcher(url, { ...init, signal: combinedSignal })
     );
   } catch (error) {
     if (

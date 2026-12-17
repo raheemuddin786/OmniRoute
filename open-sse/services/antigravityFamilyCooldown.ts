@@ -2,6 +2,7 @@
  * Persist Antigravity/agy quota cooldowns per model family (gemini, claude, argon)
  * on the connection row, without cooling the whole account.
  */
+import { lockModel } from "./accountFallback.ts";
 import {
   type AntigravityQuotaFamily,
   getAntigravityQuotaFamily,

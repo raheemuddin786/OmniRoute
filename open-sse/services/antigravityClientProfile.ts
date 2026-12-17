@@ -80,7 +80,7 @@ export function resolveAntigravityClientVersion(
   return profile === "cli" ? resolveAntigravityCliVersion() : resolveAntigravityIdeVersion();
 }
 
-function removeHeaderCaseInsensitive(headers: Record<string, string>, name: string): void {
+export function removeHeaderCaseInsensitive(headers: Record<string, string>, name: string): void {
   const lowerName = name.toLowerCase();
   for (const key of Object.keys(headers)) {
     if (key.toLowerCase() === lowerName) {
