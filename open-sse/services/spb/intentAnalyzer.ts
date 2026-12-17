@@ -504,7 +504,7 @@ export function classifyIntent(
     system: systemMessages.map((m) =>
       typeof m.content === "string" ? m.content : JSON.stringify(m.content || "")
     ),
-    rootUser: firstUserMessage ? extractMessageContent(firstUserMessage).userText : "",
+    rootUser: latestExtracted ? latestExtracted.userText : "",
     tools: Array.isArray(tools) ? tools.length : 0,
   };
   const promptAnchorHash = simpleHash(JSON.stringify(anchorPayload));
