@@ -4,6 +4,15 @@ import type {
 } from "../utils/providerHttpAttempts.ts";
 import { finalizeTranslatedRequest } from "./chatCore/translatedRequestFinalize.ts";
 import { isPassiveCodex } from "../services/tokenRefresh/passiveCodex.ts";
+import {
+  StaleCodexOperationError,
+  type CodexConnectionFence,
+} from "../services/codexAccount/fenceTypes.ts";
+import {
+  adoptCodexConnectionFence,
+  captureCodexConnectionFence,
+} from "../services/codexAccount/fences.ts";
+import { adoptCommittedCodexRefresh } from "../services/codexAccount/refreshPersistence.ts";
 import { isAntigravityRequestRefusal } from "../services/antigravity429Guard.ts";
 import {
   injectMemoryAndSkills,
@@ -609,6 +618,7 @@ async function handleChatCoreInner({
   // Trusted management validation only; never populated from request body/headers.
   validationExecutorFence = null,
   beforeUpstreamAttempt = undefined,
+  requestUpstreamStartTimeoutMs = undefined,
   // #12150 P1b: additive, optional video-bridge log/Memory shadow — shape is
   // VideoBridgeLogParam (defined near the top of this file). Built once in chat.ts from
   // preCallGuardrails.results (video-bridge guardrail meta) and threaded here
@@ -3371,6 +3381,7 @@ async function handleChatCoreInner({
 
     if (newCredentials?.accessToken || newCredentials?.copilotToken) {
       throwIfClientAborted(refreshSignal);
+      const refreshFence = captureCodexConnectionFence(targetCredentials, provider);
       const adoption = adoptRefreshedCodexCredentials({
         provider,
         refreshFence,

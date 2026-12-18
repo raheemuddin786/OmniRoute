@@ -107,16 +107,19 @@ export function SmartProxyBridgeTab() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   // Multi-instance Named SPB state
-  const [selectedProfile, setSelectedProfile] = useState<string>(() => {
-    if (typeof window !== "undefined") {
+  const [selectedProfile, setSelectedProfile] = useState<string>("default");
+  useEffect(() => {
+    queueMicrotask(() => {
       try {
-        return localStorage.getItem("omniroute_spb_active_profile") || "default";
+        const saved = localStorage.getItem("omniroute_spb_active_profile");
+        if (saved && saved !== "default") {
+          setSelectedProfile(saved);
+        }
       } catch {
-        return "default";
+        // ignore
       }
-    }
-    return "default";
-  });
+    });
+  }, []);
   const [availableProfiles, setAvailableProfiles] = useState<string[]>(["default"]);
   const [newProfileName, setNewProfileName] = useState<string>("");
   const [createFromExisting, setCreateFromExisting] = useState<boolean>(true);
@@ -873,11 +876,19 @@ export function SmartProxyBridgeTab() {
                       <Icon name="alt_route" size={15} />
                       <span>{isDefault ? "Default Bridge (auto/spb)" : `${p} (auto/${p})`}</span>
                       {!isDefault && (
-                        <button
-                          type="button"
+                        <span
+                          role="button"
+                          tabIndex={0}
                           onClick={(e) => {
                             e.stopPropagation();
                             setProfileToDelete(p);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setProfileToDelete(p);
+                            }
                           }}
                           className={`ml-1 rounded p-0.5 transition-colors ${
                             isSelected
@@ -887,7 +898,7 @@ export function SmartProxyBridgeTab() {
                           title={`Delete ${p} profile`}
                         >
                           <Icon name="close" size={14} />
-                        </button>
+                        </span>
                       )}
                     </TabsTrigger>
                   </div>

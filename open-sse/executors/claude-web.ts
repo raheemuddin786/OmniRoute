@@ -7,6 +7,7 @@
  * after the strict stream parser observes message_stop.
  */
 import { z } from "zod";
+import type { ExecutorLog } from "./base.ts";
 import { normalizeSessionCookieHeader } from "@/lib/providers/webCookieAuth";
 
 import { claudeWebFingerprint } from "../config/claudeWebFingerprint.ts";

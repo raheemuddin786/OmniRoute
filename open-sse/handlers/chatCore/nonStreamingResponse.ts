@@ -19,6 +19,7 @@ import {
 } from "./familyFallbackBilling.ts";
 
 import { createRoutingEvent, emitRoutingEvent } from "../../services/routing/index.ts";
+import { runWithCodexResponseFence } from "../../services/codexAccount/fences.ts";
 
 import { buildClaudePromptCacheLogMeta } from "../chatCore/executorHelpers.ts";
 
@@ -887,12 +888,12 @@ export async function runNonStreamingResponse(deps: NonStreamingDeps) {
         comboStrategy,
         endpoint: endpointPath,
         cpaAuthIndex: readCpaAuthIndex(providerResponse),
-        agentContext,
+        agentContext: deps.agentContext,
         sessionTurn: resolveSessionTurn({
           clientRawRequest,
           body,
           responses: [okLeg.response],
-          agentContext,
+          agentContext: deps.agentContext,
           apiKeyInfo,
         }),
       });

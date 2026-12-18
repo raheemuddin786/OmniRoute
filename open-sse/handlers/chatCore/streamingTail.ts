@@ -9,6 +9,7 @@ import {
 import { readStreamBuyerCost } from "../../utils/buyerCostMicro.ts";
 import { inheritEmptyTurnPolicy } from "../../utils/emptyTurnPolicy.ts";
 import { getCodexClientSessionId } from "../../config/codexIdentity.ts";
+import { inheritCodexResponseFence } from "../../services/codexAccount/fences.ts";
 import { getSourcedTokenLimit } from "../../services/contextManager.ts";
 import { modelAfterFamilyFallback } from "../../services/modelFamilyFallbackPolicy.ts";
 import {
@@ -590,13 +591,13 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
       comboStrategy,
       endpoint: endpointPath,
       cpaAuthIndex: readCpaAuthIndex(providerResponse),
-      agentContext,
+      agentContext: deps.agentContext,
       sessionTurn: resolveSessionTurn({
         clientRawRequest,
         body,
         responses: [clientPayload?.summary, streamResponseBody],
         streamStatus: normalizedStreamStatus,
-        agentContext,
+        agentContext: deps.agentContext,
         apiKeyInfo,
       }),
       partialUsage: streamPartialUsage,
@@ -720,7 +721,6 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
       streamUsage,
       log,
       videoTranscriptSensitive: videoBridgeObserved,
-      piiTokensMinted,
       maskingActive: streamMaskingActive,
     });
 

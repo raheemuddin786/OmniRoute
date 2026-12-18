@@ -13,6 +13,7 @@ import {
 import { injectSkillsWithMetadata } from "@/lib/skills/injection";
 import { buildMemoryToolsForProvider } from "@/lib/skills/memoryBuiltins";
 import { skillRegistry } from "@/lib/skills/registry";
+import { getProviderById, resolveProviderId } from "@/shared/constants/providers";
 import { FORMATS } from "../../translator/formats.ts";
 import {
   detectCachingContext,

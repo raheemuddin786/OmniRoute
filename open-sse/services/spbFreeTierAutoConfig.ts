@@ -8,6 +8,8 @@
  *   - Local (Tier 3): Ultra fast, low-latency, and local/edge free models
  */
 
+import { getDbInstance } from "@/lib/db/core";
+
 import { FREE_MODEL_BUDGETS, grantsFreeAccess } from "../config/freeModelCatalog";
 import { createRequire } from "node:module";
 import type { TierSelectionMode } from "./tierTypes";
@@ -192,12 +194,9 @@ export function getActiveConnectedProviders(): Set<string> {
 
   const providers = new Set<string>();
   try {
-    const { getDbInstance } = lazyRequire("../../src/lib/db/core") as {
-      getDbInstance: () => {
-        prepare: (s: string) => { all: () => Array<{ provider: string }> };
-      };
+    const db = getDbInstance() as {
+      prepare: (s: string) => { all: () => Array<{ provider: string }> };
     };
-    const db = getDbInstance();
     const rows = db
       .prepare("SELECT DISTINCT provider FROM provider_connections WHERE is_active = 1")
       .all();
@@ -359,14 +358,11 @@ export function discoverAvailableFreeTierModels(): FreeTierDiscoveredModel[] {
   // Also discover free models from active provider connections' synchronized catalogs
   // and model capabilities whose IDs or display names contain "free".
   try {
-    const { getDbInstance } = lazyRequire("../../src/lib/db/core") as {
-      getDbInstance: () => {
-        prepare: (s: string) => {
-          all: () => Array<{ key?: string; value?: string; provider?: string; model_id?: string }>;
-        };
+    const db = getDbInstance() as {
+      prepare: (s: string) => {
+        all: () => Array<{ key?: string; value?: string; provider?: string; model_id?: string }>;
       };
     };
-    const db = getDbInstance();
 
     // 1. From syncedAvailableModels
     const syncedRows = db

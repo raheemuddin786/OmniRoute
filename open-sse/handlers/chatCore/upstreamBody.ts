@@ -361,9 +361,7 @@ async function injectPromptCacheKey(
     !providerRejectsPromptCacheKey(provider, connectionCacheOverride)
   ) {
     const { analyzePrefix } = await import("@/lib/promptCache");
-    const analysis = analyzePrefix(
-      isChat ? (bodyToSend.messages as never) : responsesBodyPrefixMessages(bodyToSend)
-    );
+    const analysis = analyzePrefix(bodyToSend.messages as never);
     // No prefix (the first turn is already the user's): the analyzer's legacy empty-content
     // hash is one constant, so every such body would share one cache key. Send none, as the
     // affinity path does (promptCacheAffinity.ts).

@@ -150,6 +150,7 @@ import { connectionHasExtraKeys } from "@omniroute/open-sse/services/apiKeyRotat
 import { wrapResponseWithOAuthSessionRelease } from "@omniroute/open-sse/services/oauthSessionOccupancy.ts";
 import { inheritProviderProbeResponse, inheritResponsePolicies } from "./chat/responsePolicies.ts";
 import { resolveProviderId } from "@/shared/constants/providers";
+import { runWithCodexResponseFence } from "../../../open-sse/services/codexAccount/fences.ts";
 import {
   extractReasoningIntent,
   type ExtractedReasoningIntent,
@@ -2554,8 +2555,11 @@ async function handleChatImplementation(
       // provider choice is the operator's intent; a global fallback that substitutes a
       // different provider is a side effect the caller did not ask for. Return the
       // original error so the client can choose its own fallback.
+      const originalModel =
+        typeof modelBeforeGuardrails === "string" ? modelBeforeGuardrails : modelStr;
+      const isAutoOrRerouted = originalModel.startsWith("auto/") || originalModel !== modelStr;
       const clientProvider = modelStr.includes("/") ? modelStr.split("/")[0] : null;
-      const isExplicitProviderRequest = Boolean(clientProvider);
+      const isExplicitProviderRequest = !isAutoOrRerouted && Boolean(clientProvider);
       if (isExplicitProviderRequest) {
         log.debug(
           "GLOBAL_FALLBACK",
@@ -4116,7 +4120,7 @@ async function handleSingleModelChat(
         ? { shouldFallback: false, cooldownMs: 0 }
         : await runWithCodexResponseFence(result.response, () =>
             markAccountUnavailable(
-              servedConnectionId,
+              credentials.connectionId,
               result.status,
               errorStr,
               provider,

@@ -1103,18 +1103,6 @@ export function createResponsesApiTransformStream(
               // branch above (or flush() at stream end, as a fallback) actually
               // calls sendCompleted().
               state.awaitingTrailingUsage = true;
-              clearCompletionTimer();
-              state.completionTimer = setTimeout(() => {
-                state.completionTimer = null;
-                try {
-                  sendCompleted(controller);
-                } catch (error) {
-                  // flush() and cancel() clear this timer, so a failure here happened on a live
-                  // stream: report it to the client. error() is a no-op on a closed stream.
-                  controller.error(error);
-                }
-              }, RESPONSES_DEFERRED_COMPLETION_GRACE_MS);
-              (state.completionTimer as { unref?: () => void })?.unref?.();
             }
           }
         }
