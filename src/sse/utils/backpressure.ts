@@ -96,6 +96,10 @@ function isSseResponse(response: Response): boolean {
  * `signal` frees the slot as soon as the request is aborted, including while
  * the handler is still reading its body, long before any response exists.
  */
+export function checkConnectionCapacity(): CapacityResult {
+  return evalCapacity(inFlight, readCap());
+}
+
 export function acquireConnectionSlot(
   signal: AbortSignal | null = null
 ): CapacityExceeded | ConnectionSlot {
