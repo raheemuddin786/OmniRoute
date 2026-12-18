@@ -225,6 +225,8 @@ function bodyToText(body: unknown): string {
 // Cerebras names its per-minute token throttle `token_quota_exceeded`. The code reads like a
 // quota but is a rate limit; a longer window or a spent balance in the same body still wins.
 const TOKEN_QUOTA_THROTTLE_CODE = /token_quota_exceeded/i;
+const LONGER_WINDOW_WORDS = /\b(hour|hourly|day|daily|week|weekly|month|monthly)\b/i;
+const SPENT_BALANCE_WORDS = /\b(balance|credit|credits|billing|plan|subscription|exhausted)\b/i;
 
 function isTokenQuotaThrottle(text: string): boolean {
   return (
