@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireManagementAuth } from "@/shared/utils/apiAuth";
+import { requireManagementAuth } from "@/lib/api/requireManagementAuth";
 import { getSpbRecoveryDaemon } from "@/lib/spbRecoveryDaemon";
 import { getDbInstance } from "@/lib/db/core";
 import { getTierConfig } from "@omniroute/open-sse/services/tierResolver";

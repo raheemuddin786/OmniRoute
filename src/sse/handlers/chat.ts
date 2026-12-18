@@ -145,7 +145,7 @@ import {
   isProviderBreakerFailureStatus,
   resolveStreamReadinessClassificationError,
 } from "./chatPredicates";
-import { markAntigravityMissingCloudCodeProject } from "@omniroute/open-sse/services/antigravityProjectPersistence.ts";
+
 import { connectionHasExtraKeys } from "@omniroute/open-sse/services/apiKeyRotator.ts";
 import { wrapResponseWithOAuthSessionRelease } from "@omniroute/open-sse/services/oauthSessionOccupancy.ts";
 import { inheritProviderProbeResponse, inheritResponsePolicies } from "./chat/responsePolicies.ts";
@@ -2766,6 +2766,20 @@ async function handleChatImplementation(
 // One turn-execution ownership scope per client request (#18716): every account retry, rotation
 // and combo leg of this request re-enters chatCore under it and reuses the turn slot the request
 // already holds instead of 409ing itself. A scope per dispatch would not span those attempts.
+export function normalizeChatPrompt(body: Record<string, unknown>): Record<string, unknown> {
+  if (
+    body &&
+    typeof body.prompt === "string" &&
+    (!Array.isArray(body.messages) || body.messages.length === 0)
+  ) {
+    return {
+      ...body,
+      messages: [{ role: "user", content: body.prompt }],
+    };
+  }
+  return body;
+}
+
 export const handleChat = chatAdmission.withChatAdmission(
   (...args: Parameters<typeof handleChatImplementation>) =>
     runWithRequestTokenVault(() =>
@@ -3676,7 +3690,6 @@ async function handleSingleModelChat(
       // Preserve the typed fail-closed 422; marking it unavailable would trigger cooldown
       // redispatch and repeat bootstrap within the same logical request.
       if (isAntigravityMissingProjectError(provider, result)) {
-        markAntigravityMissingCloudCodeProject(credentials.connectionId);
         return withSelectedConnectionHeader(result.response, credentials.connectionId);
       }
 
