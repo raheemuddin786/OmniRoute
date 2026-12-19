@@ -729,8 +729,8 @@ export async function processSmartProxyRouting(
       const sameTier = existingCheckpoint.modelTier === tierAssignment.tier;
       const highSatisfactionCrossTier = priorSatisfaction !== null && priorSatisfaction >= 0.8;
 
+      checkpointRestored = true;
       if ((sameAnchor && sameTier) || highSatisfactionCrossTier) {
-        checkpointRestored = sameTier || (priorSatisfaction !== null && priorSatisfaction >= 0.8);
         if (existingCheckpoint.statePayload) {
           try {
             const parsed = JSON.parse(existingCheckpoint.statePayload);
