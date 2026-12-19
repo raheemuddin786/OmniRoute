@@ -351,13 +351,23 @@ export function classifyIntent(
     }
   }
 
-  // CRITICAL FIX: preserve comprehensive intent beyond just latest human text
-  // track the original prompt anchor from the FIRST user message for context preservation
-  const firstUserMessage = userMessages[0];
-  const firstUserExtracted = firstUserMessage ? extractMessageContent(firstUserMessage) : null;
-  const originalPromptText = firstUserExtracted
-    ? cleanUserInstruction(firstUserExtracted.userText)
-    : "";
+  const isShortContinuationText = (text: string): boolean =>
+    /^(ok|okay|yes|yep|yeah|sure|continue|proceed|go ahead|go on|do it|carry on|resume)[.!?]*$/i.test(
+      text.trim()
+    );
+
+  // Anchor the original prompt to the LATEST substantive user instruction (not the first),
+  // skipping system-reminder-only, tool_result-only, and short continuation turns ("continue", "yes").
+  let originalPromptText = activeHumanText;
+  if (originalPromptText.length === 0 || isShortContinuationText(originalPromptText)) {
+    for (let i = extractedUserMessages.length - 1; i >= 0; i--) {
+      const candidate = cleanUserInstruction(extractedUserMessages[i].userText);
+      if (candidate.length > 0 && !isShortContinuationText(candidate)) {
+        originalPromptText = candidate;
+        break;
+      }
+    }
+  }
 
   const targetText = activeHumanText;
 

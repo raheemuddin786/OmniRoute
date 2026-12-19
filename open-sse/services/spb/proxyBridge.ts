@@ -89,6 +89,9 @@ export {
   escalateFromStagnation,
 };
 
+const STAGNATION_RESUME_INSTRUCTION =
+  "Do not re-read already-inspected files or restart from scratch; resume from your latest findings and act on the user's latest message. ";
+
 export interface SpbRoutingContext {
   sessionId?: string;
   messages: Array<{ role: string; content?: string }>;
@@ -924,9 +927,11 @@ export async function processSmartProxyRouting(
       const stagnationRecoveryDirective = isPlanningPhase
         ? "[Auto-Recovery Directive: SDLC PLANNING GUIDANCE]\n" +
           `Exploration checkpoint reached. ${targetSummary}` +
+          STAGNATION_RESUME_INSTRUCTION +
           "Formulate a structured, end-to-end SDLC plan with an explicit checklist covering requirements, architecture, implementation files, automated tests, and verification steps."
         : "[Auto-Recovery Directive: AUTONOMOUS IMPLEMENTATION & VERIFICATION]\n" +
           `Exploration checkpoint reached. ${targetSummary}` +
+          STAGNATION_RESUME_INSTRUCTION +
           "Proceed directly with autonomous tool execution to implement, test, and verify the required modifications. " +
           "Do not halt execution to output conversational plans, summaries, or confirmation requests. Apply all modifications directly using available tools.";
       autoRecoveryDirective = autoRecoveryDirective
