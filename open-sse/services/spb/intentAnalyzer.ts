@@ -101,6 +101,7 @@ export interface IntentProfile {
 }
 
 interface ExtractedContent {
+  hasExplicitToolError?: boolean;
   userText: string;
   hasToolResult: boolean;
   toolResultText: string;
@@ -142,6 +143,7 @@ function extractMessageContent(msg: { role: string; content?: unknown }): Extrac
   let hasVisualOrCrashData = false;
   let hasTestOrDiagnosticFailure = false;
   let hasToolExecutionError = false;
+  let hasExplicitToolError = false;
   let toolFailureDiagnostic: ToolFailureDiagnostic | undefined;
 
   const inspectToolResultForFailure = (
@@ -150,6 +152,7 @@ function extractMessageContent(msg: { role: string; content?: unknown }): Extrac
     toolName?: string,
     filePath?: string
   ): void => {
+    if (isExplicitError) hasExplicitToolError = true;
     if (
       isExplicitError ||
       /(?:<tool_use_error>|InputValidationError|Target must exactly match|String to replace not found|Found \d+ matches of the string|No changes to make|File has been modified since read|Call Read before editing|No such tool available|PreToolUse.*?error|\[tool_error:\s*true\]|tool_error|outside this session|ENOENT|EACCES|command not found|exit code [1-9]|fatal:)/i.test(
@@ -261,6 +264,7 @@ function extractMessageContent(msg: { role: string; content?: unknown }): Extrac
     hasVisualOrCrashData,
     hasTestOrDiagnosticFailure,
     hasToolExecutionError,
+    hasExplicitToolError,
     toolFailureDiagnostic,
   };
 }
@@ -404,6 +408,7 @@ export function classifyIntent(
     /^(?:edit|write|write_file|edit_file|file_write|patch|apply_diff|save_file|create_file)$/i;
   let isMutationToolName = false;
   let executedToolName: string | undefined;
+  const executedToolNames: string[] = [];
   let executedFilePath: string | undefined;
 
   if (isToolResultTurn) {
@@ -415,6 +420,7 @@ export function classifyIntent(
           const item = part as Record<string, unknown>;
           if (item.type === "tool_use" && typeof item.name === "string") {
             executedToolName = item.name;
+            executedToolNames.push(item.name);
             const input = item.input as Record<string, unknown> | undefined;
             if (input && typeof input === "object") {
               const fp = input.file_path || input.filePath || input.path || input.filename;
@@ -428,9 +434,10 @@ export function classifyIntent(
               )
             ) {
               // Recognize shell commands that perform file modification or creation
-              const cmd = (input?.command || input?.cmd || input?.CommandLine || "") as string;
+              const rawCmd = (input?.command || input?.cmd || input?.CommandLine || "") as string;
+              const cmd = rawCmd.replace(/\d*>&\d+|\d*>\s*\/dev\/null|=>/g, "");
               if (
-                /(?:sed\s+-i|python[0-9]*\s+(?:-c|<<).*(?:open|write|truncate)|\bnode\s+(?:-e|--eval)\b.*(?:fs\.|writeFileSync|appendFile)|\b(?:echo|printf)\b.*>|\btee\b|\bcp\b|\bmv\b|\brm\b|\btouch\b|\bmkdir\b|\bcat\b.*>|git\s+(?:apply|checkout|commit|merge))/i.test(
+                /(?:sed\s+-i|python[0-9]*\s+(?:-c|<<).*(?:open|write|truncate)|\bnode\s+(?:-e|--eval)\b.*(?:fs\.|writeFileSync|appendFile)|\b(?:echo|printf)\b.*>|\btee\b|\bcp\b|\bmv\b|\brm\b|\btouch\b|\bmkdir\b|\bcat\b.*>|git\s+(?:apply|checkout|commit|merge)|--write\b|--fix\b)/i.test(
                   cmd
                 )
               ) {
@@ -453,13 +460,31 @@ export function classifyIntent(
     }
   }
 
+  const readOnlyToolRegex =
+    /^(read|read_file|readlocalfile|view|cat|grep|rg|search|glob|find|ls|list|websearch|web_search|webfetch|web_fetch|fetch)$/i;
+  const isReadOnlyToolTurn =
+    isToolResultTurn &&
+    executedToolNames.length > 0 &&
+    executedToolNames.every(
+      (n) => readOnlyToolRegex.test(n) || /^mcp__.*(read|get|list|search|fetch)/i.test(n)
+    );
+
+  const effectiveToolError = isReadOnlyToolTurn
+    ? Boolean(latestExtracted.hasExplicitToolError)
+    : Boolean(latestExtracted.hasToolExecutionError);
+  const effectiveTestFailure = isReadOnlyToolTurn
+    ? Boolean(latestExtracted.hasExplicitToolError)
+    : Boolean(latestExtracted.hasTestOrDiagnosticFailure);
+
   const isCodeMutationToolResult =
     isToolResultTurn &&
+    !effectiveToolError &&
     (isMutationToolName ||
       /\[This command modified \d+ file/i.test(latestExtracted.toolResultText) ||
-      /\b(edit|edits|edited|editing|write|writes|written|writing|file_write|write_file|patch|patches|patched|diff|diffs|applied|saved|commit|committed|updated|created|replaced)\b/i.test(
-        latestExtracted.toolResultText
-      ));
+      (!executedToolName &&
+        /\b(edit|edits|edited|editing|write|writes|written|writing|file_write|write_file|patch|patches|patched|diff|diffs|applied|saved|commit|committed|updated|created|replaced)\b/i.test(
+          latestExtracted.toolResultText
+        )));
 
   // Architecture / Plan Mode / Complex Reasoning keywords are evaluated on user instruction or intent
   // Tier 1 is reserved for architectural planning, plan mode, and apex reasoning.
@@ -486,16 +511,16 @@ export function classifyIntent(
     /\b(run (?:the )?(?:unit )?tests?|execute (?:the )?tests?|npm test|npm run test|vitest|playwright|verify test assertions)\b/i.test(
       targetText
     );
-  const hasActiveTestFailure =
-    Boolean(latestExtracted.hasTestOrDiagnosticFailure) ||
-    Boolean(latestExtracted.hasToolExecutionError);
+  const hasActiveTestFailure = effectiveTestFailure || effectiveToolError;
 
   const hasTestKeywords =
     (isExplicitTestCommand &&
       !/^(?:how\s+(?:to|can\s+i|do\s+i)\s+run|how\s+to\s+test|explain\s+how\s+to\s+test)\b/i.test(
         targetText.trim()
       )) ||
-    (isToolResultTurn && (hasActiveTestFailure || testRegex.test(latestExtracted.toolResultText)));
+    (isToolResultTurn &&
+      (hasActiveTestFailure ||
+        (!isReadOnlyToolTurn && testRegex.test(latestExtracted.toolResultText))));
   const hasRefactorKeywords = !isToolResultTurn && refactorRegex.test(targetText);
   const hasDeterministicKeywords = !isToolResultTurn && deterministicRegex.test(targetText);
   const hasCodeKeywords =
@@ -792,8 +817,8 @@ export function classifyIntent(
     promptAnchorHash,
     isToolResultTurn,
     isCodeMutationToolResult: !!isCodeMutationToolResult,
-    isToolExecutionError: Boolean(latestExtracted.hasToolExecutionError),
-    toolFailureDiagnostic: latestExtracted.toolFailureDiagnostic,
+    isToolExecutionError: effectiveToolError,
+    toolFailureDiagnostic: effectiveToolError ? latestExtracted.toolFailureDiagnostic : undefined,
     isDuplicateFileRead,
     duplicateFilePath,
     isDuplicateSearch,
@@ -801,7 +826,7 @@ export function classifyIntent(
     isPollingLoopDetected,
     originalPrompt: originalPromptText || "",
     hasVisualOrCrashData: latestExtracted.hasVisualOrCrashData,
-    hasTestOrDiagnosticFailure: latestExtracted.hasTestOrDiagnosticFailure,
+    hasTestOrDiagnosticFailure: effectiveTestFailure,
   };
 }
 
