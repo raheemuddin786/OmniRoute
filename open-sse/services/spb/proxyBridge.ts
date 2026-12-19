@@ -535,6 +535,13 @@ export async function processSmartProxyRouting(
       consecutiveReads = priorConsecutiveReads || 0;
     }
 
+    // A new human instruction starts a fresh progress window. Without this, idle time before the
+    // prompt counts as "no mutation" and the time-based stagnation alert re-fires immediately,
+    // restarting the task instead of letting it continue.
+    if (!intent.isToolResultTurn) {
+      updatedLastMutationTime = now;
+    }
+
     const elapsedSinceLastMutationMs = now - updatedLastMutationTime;
 
     // Detect stagnation using the unified recovery mechanism
@@ -686,6 +693,17 @@ export async function processSmartProxyRouting(
       console.log(
         `[SPB Bridge] Session ${sessionId} | Stagnation recovery tier applied: ${tierAssignment.tier} (models: ${tierAssignment.recommendedModels?.join(", ")})`
       );
+    } else if (_priorStagnationRecovered && tierAssignment.tier === "tier_3_local") {
+      // Prevent ping-ponging back to tier_3_local on subsequent tool turns after stagnation recovery
+      const resilientModels = tierConfig?.tierModels?.resilient;
+      tierAssignment = {
+        ...tierAssignment,
+        tier: "tier_2_resilient",
+        recommendedModels:
+          resilientModels && resilientModels.length > 0
+            ? resilientModels
+            : tierAssignment.recommendedModels,
+      };
     }
     console.log(
       `[SPB Bridge] Session ${sessionId} | TaskPhase: ${intent.taskPhase} | Selected Tier: ${tierAssignment.tier} | GuidanceContract present: ${!!intent.guidanceContract}`

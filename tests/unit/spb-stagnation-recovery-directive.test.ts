@@ -9,6 +9,7 @@ process.env.DATA_DIR = tmpDir;
 process.env.OMNIROUTE_DATA_DIR = tmpDir;
 
 const { processSmartProxyRouting } = await import("../../open-sse/services/spb/proxyBridge.ts");
+const { validateTier3Execution } = await import("../../open-sse/services/spb/tieredRegistry.ts");
 const { saveCheckpoint } = await import("../../src/lib/db/spbState.ts");
 
 const EXPECTED_RESUME_INSTRUCTION =
@@ -95,6 +96,125 @@ test("SPB stagnation recovery directive instructs not to re-read/restart and act
     "Latest task B: check /tmp/foo and answer directly",
     "empty latest human text must not produce an empty anchor"
   );
+
+  // Post-recovery tool_result turn stays on tier_2_resilient (no ping-pong back to tier_3_local)
+  const postRecoverySessionId = `spb-post-recovery-${Date.now()}`;
+  saveCheckpoint({
+    sessionId: postRecoverySessionId,
+    promptAnchorHash: "anchor-post-rec",
+    taskPhase: "INSPECTION_SYNTHESIS",
+    modelTier: "tier_2_resilient",
+    statePayload: JSON.stringify({}),
+    consecutiveReads: 0,
+    stagnationRecovered: 1,
+    createdAt: Date.now(),
+  });
+  const postRecoveryDecision = await processSmartProxyRouting({
+    sessionId: postRecoverySessionId,
+    messages: [
+      { role: "user", content: "Read /tmp/foo and inspect" },
+      {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "t3", name: "read_file", input: { path: "/tmp/foo" } }],
+      } as unknown as { role: string; content: string },
+      {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "t3", content: "File contents" }],
+      } as unknown as { role: string; content: string },
+    ],
+    spbProfile: "default",
+  });
+  assert.notEqual(
+    postRecoveryDecision.tierAssignment.tier,
+    "tier_3_local",
+    "post-recovery tool_result turn must not drop back to tier_3_local"
+  );
+
+  // Time-based stagnation: human prompt after idle resets lastMutationTime, so following tool_result does NOT trip 120s alert
+  const idleSessionId = `spb-idle-reset-${Date.now()}`;
+  saveCheckpoint({
+    sessionId: idleSessionId,
+    promptAnchorHash: "anchor-idle",
+    taskPhase: "EXPLORATION",
+    modelTier: "tier_2_resilient",
+    statePayload: JSON.stringify({ lastMutationTime: Date.now() - 180_000 }),
+    consecutiveReads: 0,
+    stagnationRecovered: 0,
+    createdAt: Date.now() - 180_000,
+  });
+  await processSmartProxyRouting({
+    sessionId: idleSessionId,
+    messages: [{ role: "user", content: "New prompt after idle" }],
+    spbProfile: "default",
+  });
+  const afterHumanToolDecision = await processSmartProxyRouting({
+    sessionId: idleSessionId,
+    messages: [
+      { role: "user", content: "New prompt after idle" },
+      {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "t4", name: "read_file", input: { path: "/tmp/x" } }],
+      } as unknown as { role: string; content: string },
+      {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "t4", content: "contents" }],
+      } as unknown as { role: string; content: string },
+    ],
+    spbProfile: "default",
+  });
+  assert.ok(
+    !JSON.stringify(afterHumanToolDecision.enhancedMessages ?? []).includes(
+      "STALL / LOOP DETECTED"
+    ),
+    "periodic 120s stagnation alert must NOT fire on tool_result right after a human prompt"
+  );
+
+  // Contrast: tool_result with NO preceding human prompt and stale lastMutationTime DOES fire 120s alert
+  const stalledSessionId = `spb-time-stalled-${Date.now()}`;
+  saveCheckpoint({
+    sessionId: stalledSessionId,
+    promptAnchorHash: "anchor-stalled",
+    taskPhase: "EXPLORATION",
+    modelTier: "tier_2_resilient",
+    statePayload: JSON.stringify({ lastMutationTime: Date.now() - 180_000 }),
+    consecutiveReads: 0,
+    stagnationRecovered: 0,
+    createdAt: Date.now() - 180_000,
+  });
+  const stalledDecision = await processSmartProxyRouting({
+    sessionId: stalledSessionId,
+    messages: [
+      { role: "user", content: "Inspect /tmp/x" },
+      {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "t5", name: "read_file", input: { path: "/tmp/x" } }],
+      } as unknown as { role: string; content: string },
+      {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "t5", content: "contents" }],
+      } as unknown as { role: string; content: string },
+    ],
+    spbProfile: "default",
+  });
+  assert.ok(
+    JSON.stringify(stalledDecision.enhancedMessages ?? []).includes("STALL / LOOP DETECTED"),
+    "periodic 120s stagnation alert must still fire when tool_result follows with no human prompt and elapsed > 120s"
+  );
+
+  // validateTier3Execution: non-tier_3_local tiers return valid; tier_3_local without contract escalates with reason
+  const tier2Valid = validateTier3Execution(
+    "TESTING_AND_VERIFICATION",
+    true,
+    undefined,
+    "tier_2_resilient"
+  );
+  assert.equal(tier2Valid.isValid, true);
+  assert.equal(tier2Valid.tier, "tier_2_resilient");
+
+  const tier3Invalid = validateTier3Execution("CODE_GENERATION", false, undefined, "tier_3_local");
+  assert.equal(tier3Invalid.isValid, false);
+  assert.equal(tier3Invalid.tier, "tier_2_resilient");
+  assert.ok(typeof tier3Invalid.reason === "string" && tier3Invalid.reason.length > 0);
 
   const outbound = JSON.stringify(decision.enhancedMessages ?? []);
   assert.ok(

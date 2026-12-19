@@ -308,8 +308,8 @@ export function validateTier3Execution(
     };
   }
 
-  // TIER 3 ESCALATION: All other Tier 3 requests default to Tier 2 resilient execution
-  return { isValid: false, tier: "tier_2_resilient" };
+  // Only tier_3_local is governed by Tier 3 validation; higher tiers are valid as-is
+  return { isValid: true, tier: currentTier };
 }
 
 export interface ToolFailureRecoveryResult {
