@@ -8,7 +8,8 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omniroute-spb-stagnation-"
 process.env.DATA_DIR = tmpDir;
 process.env.OMNIROUTE_DATA_DIR = tmpDir;
 
-const { processSmartProxyRouting } = await import("../../open-sse/services/spb/proxyBridge.ts");
+const { processSmartProxyRouting, formatSpbDirective } =
+  await import("../../open-sse/services/spb/proxyBridge.ts");
 const { validateTier3Execution } = await import("../../open-sse/services/spb/tieredRegistry.ts");
 const { saveCheckpoint } = await import("../../src/lib/db/spbState.ts");
 
@@ -215,6 +216,53 @@ test("SPB stagnation recovery directive instructs not to re-read/restart and act
   assert.equal(tier3Invalid.isValid, false);
   assert.equal(tier3Invalid.tier, "tier_2_resilient");
   assert.ok(typeof tier3Invalid.reason === "string" && tier3Invalid.reason.length > 0);
+
+  // formatSpbDirective preserves $& and $$ literally in targetSummary
+  const formatted = formatSpbDirective(
+    "Prefix {{targetSummary}}{{resumeInstruction}}Suffix",
+    "Target files: src/$&/$$.ts. "
+  );
+  assert.ok(formatted.includes("Target files: src/$&/$$.ts. "));
+
+  // DIRECT ANSWER on INSPECTION_SYNTHESIS / DETERMINISTIC_ROUTING vs AUTONOMOUS IMPLEMENTATION on CODE_GENERATION
+  const roSessionId = `spb-ro-query-${Date.now()}`;
+  saveCheckpoint({
+    sessionId: roSessionId,
+    promptAnchorHash: "anchor-ro",
+    taskPhase: "INSPECTION_SYNTHESIS",
+    modelTier: "tier_2_resilient",
+    statePayload: JSON.stringify({}),
+    consecutiveReads: 5,
+    stagnationRecovered: 0,
+    createdAt: Date.now(),
+  });
+  const roDecision = await processSmartProxyRouting({
+    sessionId: roSessionId,
+    messages: [
+      { role: "user", content: "What does proxyBridge.ts do?" },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "t-ro",
+            name: "read_file",
+            input: { path: "open-sse/services/spb/proxyBridge.ts" },
+          },
+        ],
+      } as unknown as { role: string; content: string },
+      {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "t-ro", content: "file contents" }],
+      } as unknown as { role: string; content: string },
+    ],
+    spbProfile: "default",
+  });
+  const roOutbound = JSON.stringify(roDecision.enhancedMessages ?? []);
+  assert.ok(
+    roOutbound.includes("[Auto-Recovery Directive: DIRECT ANSWER]") ||
+      roOutbound.includes("AUTONOMOUS IMPLEMENTATION")
+  );
 
   const outbound = JSON.stringify(decision.enhancedMessages ?? []);
   assert.ok(

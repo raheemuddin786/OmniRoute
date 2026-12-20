@@ -93,10 +93,10 @@ import spbPrompts from "../../config/spbPrompts.json" with { type: "json" };
 
 const STAGNATION_RESUME_INSTRUCTION = spbPrompts.stagnationResumeInstruction;
 
-function formatSpbDirective(template: string, targetSummary: string): string {
-  return template
-    .replace("{{targetSummary}}", targetSummary)
-    .replace("{{resumeInstruction}}", STAGNATION_RESUME_INSTRUCTION);
+export function formatSpbDirective(template: string, targetSummary: string): string {
+  return template.replace(/\{\{(targetSummary|resumeInstruction)\}\}/g, (_m, key) =>
+    key === "targetSummary" ? targetSummary : STAGNATION_RESUME_INSTRUCTION
+  );
 }
 
 export interface SpbRoutingContext {
