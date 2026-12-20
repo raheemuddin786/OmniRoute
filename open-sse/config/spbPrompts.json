@@ -1,0 +1,8 @@
+{
+  "stagnationResumeInstruction": "Do not re-read already-inspected files or restart from scratch; resume from your latest findings and act on the user's latest message. ",
+  "stagnationDirectives": {
+    "planning": "[Auto-Recovery Directive: SDLC PLANNING GUIDANCE]\nExploration checkpoint reached. {{targetSummary}}{{resumeInstruction}}Formulate a structured, end-to-end SDLC plan with an explicit checklist covering requirements, architecture, implementation files, automated tests, and verification steps.",
+    "readOnlyQuery": "[Auto-Recovery Directive: DIRECT ANSWER]\nExploration checkpoint reached. {{targetSummary}}{{resumeInstruction}}Answer the user's question directly from your latest findings. Do not modify files or implement changes unless explicitly requested.",
+    "implementation": "[Auto-Recovery Directive: AUTONOMOUS IMPLEMENTATION & VERIFICATION]\nExploration checkpoint reached. {{targetSummary}}{{resumeInstruction}}Proceed directly with autonomous tool execution to implement, test, and verify the required modifications. Do not halt execution to output conversational plans, summaries, or confirmation requests. Apply all modifications directly using available tools."
+  }
+}

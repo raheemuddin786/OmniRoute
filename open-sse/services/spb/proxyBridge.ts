@@ -89,8 +89,15 @@ export {
   escalateFromStagnation,
 };
 
-const STAGNATION_RESUME_INSTRUCTION =
-  "Do not re-read already-inspected files or restart from scratch; resume from your latest findings and act on the user's latest message. ";
+import spbPrompts from "../../config/spbPrompts.json" with { type: "json" };
+
+const STAGNATION_RESUME_INSTRUCTION = spbPrompts.stagnationResumeInstruction;
+
+function formatSpbDirective(template: string, targetSummary: string): string {
+  return template
+    .replace("{{targetSummary}}", targetSummary)
+    .replace("{{resumeInstruction}}", STAGNATION_RESUME_INSTRUCTION);
+}
 
 export interface SpbRoutingContext {
   sessionId?: string;
@@ -942,16 +949,13 @@ export async function processSmartProxyRouting(
         combinedTargetFiles.length > 0
           ? `Target files: ${combinedTargetFiles.slice(0, 3).join(", ")}. `
           : "";
+      const isReadOnlyQueryPhase =
+        intent.taskPhase === "INSPECTION_SYNTHESIS" || intent.taskPhase === "DETERMINISTIC_ROUTING";
       const stagnationRecoveryDirective = isPlanningPhase
-        ? "[Auto-Recovery Directive: SDLC PLANNING GUIDANCE]\n" +
-          `Exploration checkpoint reached. ${targetSummary}` +
-          STAGNATION_RESUME_INSTRUCTION +
-          "Formulate a structured, end-to-end SDLC plan with an explicit checklist covering requirements, architecture, implementation files, automated tests, and verification steps."
-        : "[Auto-Recovery Directive: AUTONOMOUS IMPLEMENTATION & VERIFICATION]\n" +
-          `Exploration checkpoint reached. ${targetSummary}` +
-          STAGNATION_RESUME_INSTRUCTION +
-          "Proceed directly with autonomous tool execution to implement, test, and verify the required modifications. " +
-          "Do not halt execution to output conversational plans, summaries, or confirmation requests. Apply all modifications directly using available tools.";
+        ? formatSpbDirective(spbPrompts.stagnationDirectives.planning, targetSummary)
+        : isReadOnlyQueryPhase
+          ? formatSpbDirective(spbPrompts.stagnationDirectives.readOnlyQuery, targetSummary)
+          : formatSpbDirective(spbPrompts.stagnationDirectives.implementation, targetSummary);
       autoRecoveryDirective = autoRecoveryDirective
         ? `${autoRecoveryDirective}\n\n${stagnationRecoveryDirective}`
         : stagnationRecoveryDirective;
