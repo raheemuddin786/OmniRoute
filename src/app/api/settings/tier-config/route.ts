@@ -75,12 +75,14 @@ const tierSettingsPutSchema = z
         })
       )
       .optional(),
+    apexFallbackPolicy: z.enum(["warn", "block"]).optional(),
   })
   .refine(
     (data) =>
       data.provider !== undefined ||
       data.spbEnabled !== undefined ||
       data.onlyFreeTierModels !== undefined ||
+      data.apexFallbackPolicy !== undefined ||
       data.tierModes !== undefined ||
       data.tierWeights !== undefined ||
       data.tierModels !== undefined ||
@@ -115,6 +117,7 @@ export async function GET(request: Request) {
     tierProviders: config.tierProviders ?? { apex: [], resilient: [], local: [] },
     tierModes: config.tierModes ?? { apex: "both", resilient: "both", local: "both" },
     onlyFreeTierModels: config.onlyFreeTierModels ?? false,
+    apexFallbackPolicy: config.apexFallbackPolicy ?? "warn",
     spbEnabled: config.spbEnabled || spbFlagActive,
   });
 }
@@ -137,6 +140,7 @@ export async function PUT(request: Request) {
     tier,
     spbEnabled,
     onlyFreeTierModels,
+    apexFallbackPolicy,
     tierModes,
     tierWeights,
     tierModels,
@@ -177,6 +181,7 @@ export async function PUT(request: Request) {
     providerOverrides: nextOverrides,
     spbEnabled: spbEnabled ?? config.spbEnabled,
     onlyFreeTierModels: onlyFreeTierModels ?? config.onlyFreeTierModels ?? false,
+    apexFallbackPolicy: apexFallbackPolicy ?? config.apexFallbackPolicy ?? "warn",
     tierModes: {
       ...(config.tierModes ?? { apex: "both", resilient: "both", local: "both" }),
       ...(tierModes ?? {}),

@@ -214,10 +214,10 @@ export function getActiveConnectedProviders(): Set<string> {
   return providers;
 }
 
-export function classifyFreeModelTier(
+export function classifyKnownFreeModelTier(
   modelId: string,
   provider?: string
-): "apex" | "resilient" | "local" {
+): "apex" | "resilient" | "local" | null {
   const m = modelId.toLowerCase();
 
   // Tier 3 (Local / Fast): Edge, lightweight, fast refactor, small parameter/context footprint
@@ -259,7 +259,14 @@ export function classifyFreeModelTier(
   }
 
   // Tier 2 (Resilient): Default balanced, tool calling, fast execution
-  return "resilient";
+  return null;
+}
+
+export function classifyFreeModelTier(
+  modelId: string,
+  provider?: string
+): "apex" | "resilient" | "local" {
+  return classifyKnownFreeModelTier(modelId, provider) ?? "resilient";
 }
 
 /**

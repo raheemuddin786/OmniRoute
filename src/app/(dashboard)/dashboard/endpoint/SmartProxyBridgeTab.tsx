@@ -96,6 +96,7 @@ export function SmartProxyBridgeTab() {
   const [knownComboNames, setKnownComboNames] = useState<Set<string>>(() => new Set());
 
   const [onlyFreeTierModels, setOnlyFreeTierModels] = useState<boolean>(false);
+  const [apexFallbackPolicy, setApexFallbackPolicy] = useState<"warn" | "block">("warn");
   const [tierModes, setTierModes] = useState<TierModes>({
     apex: "both",
     resilient: "both",
@@ -211,6 +212,7 @@ export function SmartProxyBridgeTab() {
           }
           setSpbEnabled(Boolean(tierData.spbEnabled));
           setOnlyFreeTierModels(Boolean(tierData.onlyFreeTierModels));
+          setApexFallbackPolicy(tierData.apexFallbackPolicy === "block" ? "block" : "warn");
           if (tierData.tierModes) {
             setTierModes({
               apex: tierData.tierModes.apex ?? "both",
@@ -351,6 +353,7 @@ export function SmartProxyBridgeTab() {
           }
           setSpbEnabled(Boolean(tierData.spbEnabled));
           setOnlyFreeTierModels(Boolean(tierData.onlyFreeTierModels));
+          setApexFallbackPolicy(tierData.apexFallbackPolicy === "block" ? "block" : "warn");
           if (tierData.tierModes) {
             setTierModes({
               apex: tierData.tierModes.apex ?? "both",
@@ -754,6 +757,7 @@ export function SmartProxyBridgeTab() {
             profile: selectedProfile,
             spbEnabled,
             onlyFreeTierModels,
+            apexFallbackPolicy,
             tierModes,
             cacheThreshold,
             fallbackTimeout,
@@ -1107,6 +1111,23 @@ export function SmartProxyBridgeTab() {
                   checked={onlyFreeTierModels}
                   onChange={(checked) => setOnlyFreeTierModels(checked)}
                   label="Only Use Free Tier Models"
+                />
+              </div>
+
+              {/* Apex fallback policy toggle */}
+              <div className="flex items-center gap-3 bg-muted/40 border rounded-lg px-3 py-2">
+                <div className="flex flex-col">
+                  <span className="text-xs font-semibold text-foreground">
+                    Block Lower-Tier Apex Fallback
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    Return 503 instead of falling back to lower tiers when Apex is unavailable
+                  </span>
+                </div>
+                <Toggle
+                  checked={apexFallbackPolicy === "block"}
+                  onChange={(checked) => setApexFallbackPolicy(checked ? "block" : "warn")}
+                  label="Block Lower-Tier Apex Fallback"
                 />
               </div>
             </div>

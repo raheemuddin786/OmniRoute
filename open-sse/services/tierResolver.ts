@@ -370,6 +370,35 @@ export function setTierConfig(config?: Partial<TierConfig> | null): void {
 
 const namedProfileConfigs = new Map<string, TierConfig>();
 
+export function selectApexFallbackCandidate(
+  nextTierOrder: string[],
+  policy: "warn" | "block" = "warn"
+): { allowFallback: boolean; candidates: string[]; policy: "warn" | "block" } {
+  if (policy === "block") {
+    return { allowFallback: false, candidates: [], policy: "block" };
+  }
+  return { allowFallback: true, candidates: nextTierOrder, policy: "warn" };
+}
+
+export function resolveApexBlockedError(
+  activeTier: string,
+  selectedTarget: string | null,
+  apexPolicy: "warn" | "block" = "warn"
+): { status: 503; body: { error: { message: string; type: string } } } | null {
+  if (!selectedTarget && activeTier === "tier_1_apex" && apexPolicy === "block") {
+    return {
+      status: 503,
+      body: {
+        error: {
+          message: "No eligible tier_1_apex model available (apexFallbackPolicy=block)",
+          type: "server_error",
+        },
+      },
+    };
+  }
+  return null;
+}
+
 export function getTierConfig(profileName?: string): TierConfig {
   if (profileName && profileName !== "default" && profileName !== "spb") {
     const cached = namedProfileConfigs.get(profileName);

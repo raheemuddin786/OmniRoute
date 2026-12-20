@@ -14,6 +14,7 @@
  */
 
 import { z } from "zod";
+import { classifyKnownFreeModelTier } from "./spbFreeTierAutoConfig";
 import { type TierConfig, DEFAULT_SPB_TIER_MODELS, DEFAULT_SPB_RUNTIME_CONFIG } from "./tierTypes";
 import { NOAUTH_PROVIDERS } from "@/shared/constants/providers";
 
@@ -199,6 +200,7 @@ export const tierConfigSchema = z.object({
   freeProviders: z.array(z.string()).default([]),
   spbEnabled: z.boolean().default(false),
   onlyFreeTierModels: z.boolean().default(false),
+  apexFallbackPolicy: z.enum(["warn", "block"]).default("warn"),
   tierModes: z
     .object({
       apex: z.enum(["free", "user", "both"]).default("both"),
@@ -295,13 +297,52 @@ export const DEFAULT_TIER_CONFIG: TierConfig = {
     local: 0.2,
   },
   tierModels: DEFAULT_SPB_TIER_MODELS,
+  apexFallbackPolicy: "warn",
   cacheThreshold: 5000,
   fallbackTimeout: 5000,
   spbConfig: DEFAULT_SPB_RUNTIME_CONFIG,
 };
 
-export function validateTierConfig(raw: unknown): TierConfig {
-  return tierConfigSchema.parse(raw);
+export function collectTierConfigWarnings(config: TierConfig, profileName = "default"): string[] {
+  const warnings: string[] = [];
+  if (config.spbEnabled && (!config.tierModels?.apex || config.tierModels.apex.length === 0)) {
+    warnings.push(`[SPB Config] Profile "${profileName}" has empty tier_1_apex (tierModels.apex)`);
+  }
+  const tierChecks: Array<{
+    key: "apex" | "resilient";
+    label: string;
+    isBelow: (resolved: "apex" | "resilient" | "local") => boolean;
+  }> = [
+    { key: "apex", label: "tier_1_apex", isBelow: (r) => r !== "apex" },
+    { key: "resilient", label: "tier_2_resilient", isBelow: (r) => r === "local" },
+  ];
+  for (const { key, label, isBelow } of tierChecks) {
+    for (const model of config.tierModels?.[key] ?? []) {
+      const slashIdx = model.indexOf("/");
+      const provider = slashIdx > 0 ? model.slice(0, slashIdx) : "";
+      const modelId = slashIdx > 0 ? model.slice(slashIdx + 1) : model;
+      const resolvedClass = classifyKnownFreeModelTier(modelId, provider);
+      if (resolvedClass !== null && isBelow(resolvedClass)) {
+        warnings.push(
+          `[SPB Config] Profile "${profileName}" ${label} model "${model}" is classified as "${resolvedClass}" (below ${label})`
+        );
+      }
+    }
+  }
+  return warnings;
+}
+
+const emittedTierConfigWarnings = new Set<string>();
+
+export function validateTierConfig(raw: unknown, profileName = "default"): TierConfig {
+  const parsed = tierConfigSchema.parse(raw);
+  for (const warning of collectTierConfigWarnings(parsed, profileName)) {
+    if (!emittedTierConfigWarnings.has(warning)) {
+      emittedTierConfigWarnings.add(warning);
+      console.warn(warning);
+    }
+  }
+  return parsed;
 }
 
 export function mergeTierConfig(userConfig?: Partial<TierConfig>): TierConfig {

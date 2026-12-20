@@ -106,6 +106,21 @@ export function assertSpbPrompts(config: unknown): void {
       "spbPrompts.stagnationResumeInstruction must be a non-empty string ending with a space"
     );
   }
+  if (typeof c.executionDiscipline !== "string" || c.executionDiscipline.trim().length === 0) {
+    throw new Error("spbPrompts.executionDiscipline must be a non-empty string");
+  }
+  if (typeof c.planningDiscipline !== "string" || c.planningDiscipline.trim().length === 0) {
+    throw new Error("spbPrompts.planningDiscipline must be a non-empty string");
+  }
+  if (typeof c.planningStepGating !== "string" || c.planningStepGating.trim().length === 0) {
+    throw new Error("spbPrompts.planningStepGating must be a non-empty string");
+  }
+  if (
+    typeof c.planningPreExecutionMandate !== "string" ||
+    c.planningPreExecutionMandate.trim().length === 0
+  ) {
+    throw new Error("spbPrompts.planningPreExecutionMandate must be a non-empty string");
+  }
   const directives = c.stagnationDirectives as Record<string, unknown> | undefined;
   if (!directives || typeof directives !== "object") {
     throw new Error("spbPrompts.stagnationDirectives must be an object");
@@ -1516,12 +1531,18 @@ export async function processSmartProxyRouting(
             `2. Scope Fence: Confine modifications strictly to the target files required for these open items.\n` +
             `3. Completion Gate: Fulfill and verify all open checklist items before declaring completion.\n` +
             `4. Initial Inspection Directive: Report your initial assessment as [I#: exists|partial|missing] with cited evidence.\n` +
-            `5. Strict Dependency Order & Step Gating: You MUST execute checklist items strictly in numbered sequence. Do NOT jump ahead to later phases (such as running tests or editing downstream files) before preceding items (e.g., creating/updating use cases, specs, or schemas) are fully implemented and verified with tangible file changes or inspection proofs. Prematurely executing tests or declaring completion before completing prerequisite checklist items is strictly prohibited.\n` +
-            `6. Execution Discipline: Apply verified changes promptly and decisively without prolonged thinking loops, over-complication, or context switching. Stay focused on the active objective until fully resolved.\n` +
+            `${
+              intent.taskPhase === "ARCHITECTURAL_PLANNING"
+                ? spbPrompts.planningStepGating
+                : "5. Strict Dependency Order & Step Gating: You MUST execute checklist items strictly in numbered sequence. Do NOT jump ahead to later phases (such as running tests or editing downstream files) before preceding items (e.g., creating/updating use cases, specs, or schemas) are fully implemented and verified with tangible file changes or inspection proofs. Prematurely executing tests or declaring completion before completing prerequisite checklist items is strictly prohibited."
+            }\n` +
+            `${intent.taskPhase === "ARCHITECTURAL_PLANNING" ? spbPrompts.planningDiscipline : spbPrompts.executionDiscipline}\n` +
             `7. Character Encoding Awareness: Before any string replacement on HTML or templated files, inspect the exact byte content of the target line (e.g., grep or python3 repr print). HTML entities (e.g., &amp; vs &) and encoded characters often cause silent replacement failures. Always confirm the literal character sequence in the file before substitution.\n` +
-            `\nPRE-EXECUTION MANDATE: Before invoking ANY tool, you MUST first present this full checklist to the user in your opening message. ` +
-            `Include each item's ID, description, estimated duration (~Xm), and the total estimated completion time (~${totalEstimatedMinutes}m total). ` +
-            `Only begin tool execution AFTER presenting the plan conversationally to the user.`;
+            `\n${
+              intent.taskPhase === "ARCHITECTURAL_PLANNING"
+                ? spbPrompts.planningPreExecutionMandate
+                : `PRE-EXECUTION MANDATE: Before invoking ANY tool, you MUST first present this full checklist to the user in your opening message. Include each item's ID, description, estimated duration (~Xm), and the total estimated completion time (~${totalEstimatedMinutes}m total). Only begin tool execution AFTER presenting the plan conversationally to the user.`
+            }`;
         } else {
           // Later turns get a compact status reinforcing the immediate next objective and prohibiting jumping ahead
           const nextItem = openItems[0];

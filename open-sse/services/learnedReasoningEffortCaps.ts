@@ -308,6 +308,32 @@ export function parseReasoningEffortEnum(errText: unknown): string[] | null {
   return tokens.length > 0 ? tokens : null;
 }
 
+/**
+ * Resolve effective reasoning_effort using tierEffort as a floor.
+ * Unknown client values (not in REASONING_EFFORT_ORDER) fall back to tierEffort.
+ */
+export function resolveEffectiveReasoningEffort(
+  clientEffort: unknown,
+  tierEffort: string | undefined,
+  isHarnessSafetyClassifierRequest: boolean
+): string | undefined {
+  if (!tierEffort) {
+    return typeof clientEffort === "string" ? clientEffort : undefined;
+  }
+  if (isHarnessSafetyClassifierRequest) {
+    return clientEffort === undefined ? "low" : String(clientEffort);
+  }
+  const tierRank = REASONING_EFFORT_ORDER.indexOf(tierEffort);
+  const clientRank =
+    clientEffort !== undefined
+      ? REASONING_EFFORT_ORDER.indexOf(String(clientEffort).toLowerCase())
+      : -1;
+  if (clientEffort === undefined || (tierRank >= 0 && clientRank < tierRank)) {
+    return tierEffort;
+  }
+  return typeof clientEffort === "string" ? clientEffort : String(clientEffort);
+}
+
 /** Test-only: clear the learned-cap Map between tests. */
 export function __test_resetLearnedReasoningEffortCaps(): void {
   learnedCaps.clear();

@@ -15,6 +15,15 @@ const {
   extractLatestHumanRequestText,
 } = await import("../../open-sse/services/spb/proxyBridge.ts");
 const { validateTier3Execution } = await import("../../open-sse/services/spb/tieredRegistry.ts");
+const { resolveEffectiveReasoningEffort } =
+  await import("../../open-sse/services/learnedReasoningEffortCaps.ts");
+const { selectApexFallbackCandidate, resolveApexBlockedError } =
+  await import("../../open-sse/services/tierResolver.ts");
+const { collectTierConfigWarnings, validateTierConfig, DEFAULT_TIER_CONFIG } =
+  await import("../../open-sse/services/tierConfig.ts");
+const { classifyKnownFreeModelTier } =
+  await import("../../open-sse/services/spbFreeTierAutoConfig.ts");
+const { saveTierConfig, loadTierConfig } = await import("../../src/lib/db/tierConfig.ts");
 const { saveCheckpoint } = await import("../../src/lib/db/spbState.ts");
 
 const EXPECTED_RESUME_INSTRUCTION =
@@ -275,6 +284,10 @@ test("SPB stagnation recovery directive instructs not to re-read/restart and act
     () =>
       assertSpbPrompts({
         stagnationResumeInstruction: "Resume. ",
+        executionDiscipline: "Exec.",
+        planningDiscipline: "Plan.",
+        planningStepGating: "Step.",
+        planningPreExecutionMandate: "Mandate.",
         stagnationDirectives: {
           planning: "{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
           implementation: "{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
@@ -286,6 +299,10 @@ test("SPB stagnation recovery directive instructs not to re-read/restart and act
     () =>
       assertSpbPrompts({
         stagnationResumeInstruction: "Resume. ",
+        executionDiscipline: "Exec.",
+        planningDiscipline: "Plan.",
+        planningStepGating: "Step.",
+        planningPreExecutionMandate: "Mandate.",
         stagnationDirectives: {
           planning: "{{targetsummary}}{{resumeInstruction}}{{latestRequestSummary}}",
           readOnlyQuery: "{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
@@ -298,6 +315,10 @@ test("SPB stagnation recovery directive instructs not to re-read/restart and act
     () =>
       assertSpbPrompts({
         stagnationResumeInstruction: "Resume.",
+        executionDiscipline: "Exec.",
+        planningDiscipline: "Plan.",
+        planningStepGating: "Step.",
+        planningPreExecutionMandate: "Mandate.",
         stagnationDirectives: {
           planning: "{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
           readOnlyQuery: "{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
@@ -310,6 +331,10 @@ test("SPB stagnation recovery directive instructs not to re-read/restart and act
     () =>
       assertSpbPrompts({
         stagnationResumeInstruction: "Resume. ",
+        executionDiscipline: "Exec.",
+        planningDiscipline: "Plan.",
+        planningStepGating: "Step.",
+        planningPreExecutionMandate: "Mandate.",
         stagnationDirectives: {
           planning: "{{targetSummary}}{{resumeInstruction}}",
           readOnlyQuery: "{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
@@ -466,6 +491,17 @@ test("SPB stagnation directive excludes prior targetFiles on new request but kee
     !newReqTargetFiles.includes("old/a.ts"),
     `New human request must not include stale prior target file old/a.ts, got: ${JSON.stringify(newReqTargetFiles)}`
   );
+  const newReqText = formatSpbDirective(
+    "[Auto-Recovery Directive: AUTONOMOUS IMPLEMENTATION & VERIFICATION]\n{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
+    `Target files: ${newReqTargetFiles.join(", ")}. `,
+    ""
+  );
+  assert.ok(
+    newReqText.includes("AUTONOMOUS IMPLEMENTATION") &&
+      newReqText.includes("src/new.ts") &&
+      !newReqText.includes("old/a.ts"),
+    `New human request directive must include AUTONOMOUS IMPLEMENTATION and src/new.ts without old/a.ts, got: ${newReqText}`
+  );
 
   const contSessionId = `spb-cont-targets-${Date.now()}`;
   saveCheckpoint({
@@ -493,8 +529,188 @@ test("SPB stagnation directive excludes prior targetFiles on new request but kee
     messages: [{ role: "user", content: "continue" }],
     spbProfile: "default",
   });
-  assert.ok(
-    contDecision.tierAssignment?.guidanceContract?.targetFiles?.includes("old/a.ts"),
-    `Continuation message must include prior target file old/a.ts, got: ${JSON.stringify(contDecision.tierAssignment?.guidanceContract?.targetFiles)}`
+  const contTargetFiles = contDecision.tierAssignment?.guidanceContract?.targetFiles ?? [];
+  const contText = formatSpbDirective(
+    "[Auto-Recovery Directive: AUTONOMOUS IMPLEMENTATION & VERIFICATION]\n{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
+    `Target files: ${contTargetFiles.join(", ")}. `,
+    ""
   );
+  assert.ok(
+    contText.includes("old/a.ts"),
+    `Continuation directive text must include old/a.ts, got: ${contText}`
+  );
+});
+
+test("SPB injects Planning Discipline on ARCHITECTURAL_PLANNING and Execution Discipline on CODE_GENERATION", async () => {
+  const planSession = `spb-plan-disc-${Date.now()}`;
+  const planDecision = await processSmartProxyRouting({
+    sessionId: planSession,
+    messages: [{ role: "user", content: "Design the architecture and plan for auth module" }],
+    spbProfile: "default",
+  });
+  const planOutbound = JSON.stringify(planDecision.enhancedMessages ?? []);
+  assert.ok(
+    planOutbound.includes("Planning Discipline:"),
+    `Expected Planning Discipline on ARCHITECTURAL_PLANNING, got: ${planOutbound}`
+  );
+  assert.ok(
+    planOutbound.includes("PRE-PLANNING MANDATE:"),
+    `Expected PRE-PLANNING MANDATE on ARCHITECTURAL_PLANNING, got: ${planOutbound}`
+  );
+  assert.ok(
+    !planOutbound.includes("Execution Discipline:"),
+    `Did not expect Execution Discipline on ARCHITECTURAL_PLANNING, got: ${planOutbound}`
+  );
+  assert.ok(
+    !planOutbound.includes(
+      "PRE-EXECUTION MANDATE: Before invoking ANY tool, you MUST first present this full checklist"
+    ),
+    `Did not expect checklist PRE-EXECUTION MANDATE on ARCHITECTURAL_PLANNING, got: ${planOutbound}`
+  );
+
+  const execSession = `spb-exec-disc-${Date.now()}`;
+  const execDecision = await processSmartProxyRouting({
+    sessionId: execSession,
+    messages: [{ role: "user", content: "Edit src/auth.ts to fix token check" }],
+    spbProfile: "default",
+  });
+  const execOutbound = JSON.stringify(execDecision.enhancedMessages ?? []);
+  assert.ok(
+    execOutbound.includes("Execution Discipline:"),
+    `Expected Execution Discipline on CODE_GENERATION, got: ${execOutbound}`
+  );
+  assert.ok(
+    execOutbound.includes("PRE-EXECUTION MANDATE:"),
+    `Expected PRE-EXECUTION MANDATE on CODE_GENERATION, got: ${execOutbound}`
+  );
+  assert.ok(
+    !execOutbound.includes("Planning Discipline:"),
+    `Did not expect Planning Discipline on CODE_GENERATION, got: ${execOutbound}`
+  );
+});
+
+test("resolveEffectiveReasoningEffort applies tierEffort as floor and handles unknown/harness values", () => {
+  assert.equal(resolveEffectiveReasoningEffort(undefined, "high", false), "high");
+  assert.equal(resolveEffectiveReasoningEffort("low", "high", false), "high");
+  assert.equal(resolveEffectiveReasoningEffort("high", "high", false), "high");
+  assert.equal(resolveEffectiveReasoningEffort("xhigh", "high", false), "xhigh");
+  assert.equal(resolveEffectiveReasoningEffort("bogus-effort", "high", false), "high");
+  assert.equal(resolveEffectiveReasoningEffort(undefined, "high", true), "low");
+  assert.equal(resolveEffectiveReasoningEffort("medium", "high", true), "medium");
+});
+
+test("selectApexFallbackCandidate respects warn vs block policy", () => {
+  const candidates = ["antigravity/gemini-3.1-flash-lite", "local/edge"];
+  const warnResult = selectApexFallbackCandidate(candidates, "warn");
+  assert.equal(warnResult.allowFallback, true);
+  assert.deepEqual(warnResult.candidates, candidates);
+  assert.equal(warnResult.policy, "warn");
+
+  const blockResult = selectApexFallbackCandidate(candidates, "block");
+  assert.equal(blockResult.allowFallback, false);
+  assert.deepEqual(blockResult.candidates, []);
+  assert.equal(blockResult.policy, "block");
+
+  const blockedError = resolveApexBlockedError("tier_1_apex", null, "block");
+  assert.ok(blockedError !== null);
+  assert.equal(blockedError.status, 503);
+  assert.ok(blockedError.body.error.message.includes("tier_1_apex"));
+  assert.ok(blockedError.body.error.message.includes("apexFallbackPolicy=block"));
+  assert.equal(resolveApexBlockedError("tier_1_apex", null, "warn"), null);
+});
+
+test("validateTierConfig preserves apexFallbackPolicy and collectTierConfigWarnings warns on empty apex", () => {
+  const validated = validateTierConfig({
+    ...DEFAULT_TIER_CONFIG,
+    apexFallbackPolicy: "block",
+  });
+  assert.equal(validated.apexFallbackPolicy, "block");
+
+  const warnings = collectTierConfigWarnings(
+    {
+      ...DEFAULT_TIER_CONFIG,
+      spbEnabled: true,
+      tierModels: { apex: [], resilient: ["antigravity/gemini-3.1-flash-lite"], local: [] },
+    },
+    "claude-58"
+  );
+  assert.deepEqual(warnings, [
+    '[SPB Config] Profile "claude-58" has empty tier_1_apex (tierModels.apex)',
+    '[SPB Config] Profile "claude-58" tier_2_resilient model "antigravity/gemini-3.1-flash-lite" is classified as "local" (below tier_2_resilient)',
+  ]);
+
+  const belowClassWarnings = collectTierConfigWarnings(
+    {
+      ...DEFAULT_TIER_CONFIG,
+      spbEnabled: true,
+      tierModels: {
+        apex: ["antigravity/gemini-3.1-flash-lite"],
+        resilient: [],
+        local: [],
+      },
+    },
+    "claude-58"
+  );
+  assert.deepEqual(belowClassWarnings, [
+    '[SPB Config] Profile "claude-58" tier_1_apex model "antigravity/gemini-3.1-flash-lite" is classified as "local" (below tier_1_apex)',
+  ]);
+
+  const knownApexModel = "openrouter/deepseek-r1";
+  assert.equal(classifyKnownFreeModelTier("deepseek-r1", "openrouter"), "apex");
+  assert.equal(classifyKnownFreeModelTier("gemini-3.1-flash-lite", "antigravity"), "local");
+  assert.equal(classifyKnownFreeModelTier("my-unknown-model", "custom"), null);
+
+  const noFalsePositiveWarnings = collectTierConfigWarnings(
+    {
+      ...DEFAULT_TIER_CONFIG,
+      spbEnabled: true,
+      tierModels: {
+        apex: [knownApexModel, "custom/my-unknown-model"],
+        resilient: [],
+        local: [],
+      },
+    },
+    "claude-58"
+  );
+  assert.deepEqual(noFalsePositiveWarnings, []);
+});
+
+test("saveTierConfig and loadTierConfig persist apexFallbackPolicy=block for default and named profiles", () => {
+  saveTierConfig({
+    ...DEFAULT_TIER_CONFIG,
+    apexFallbackPolicy: "block",
+  });
+  assert.equal(loadTierConfig().apexFallbackPolicy, "block");
+
+  const profileName = `test-block-${Date.now()}`;
+  saveTierConfig(
+    {
+      ...DEFAULT_TIER_CONFIG,
+      apexFallbackPolicy: "block",
+    },
+    profileName
+  );
+  const loaded = loadTierConfig(profileName);
+  assert.equal(loaded.apexFallbackPolicy, "block");
+});
+
+test("validateTierConfig deduplicates repeated identical warnings", () => {
+  const uniqueProfile = `dedupe-${Date.now()}`;
+  const origWarn = console.warn;
+  const logged: string[] = [];
+  console.warn = (msg: unknown) => {
+    logged.push(String(msg));
+  };
+  try {
+    const cfg = {
+      ...DEFAULT_TIER_CONFIG,
+      spbEnabled: true,
+      tierModels: { apex: [], resilient: [], local: [] },
+    };
+    validateTierConfig(cfg, uniqueProfile);
+    validateTierConfig(cfg, uniqueProfile);
+  } finally {
+    console.warn = origWarn;
+  }
+  assert.equal(logged.length, 1);
 });

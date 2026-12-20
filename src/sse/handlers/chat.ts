@@ -2,8 +2,11 @@ import {
   getTierConfig,
   isSpbProfileTarget,
   extractSpbProfileName,
+  selectApexFallbackCandidate,
+  resolveApexBlockedError,
 } from "@omniroute/open-sse/services/tierResolver";
 import { hasQoderCallerTools } from "@omniroute/open-sse/services/qoderCapabilities";
+import { resolveEffectiveReasoningEffort } from "@omniroute/open-sse/services/learnedReasoningEffortCaps";
 import { getRequestedModelEndpointMismatch } from "@/lib/providerModels/modelEndpointGuard";
 import { randomUUID } from "crypto";
 import { resolveChatRequestBody } from "./requestBody";
@@ -1340,13 +1343,14 @@ async function handleChatImplementation(
             : isHarnessSafetyClassifierRequest
               ? { max_tokens: 1024 }
               : {}),
-          ...(body.reasoning_effort === undefined && spbDecision.tierAssignment?.reasoningEffort
-            ? {
-                reasoning_effort: isHarnessSafetyClassifierRequest
-                  ? "low"
-                  : spbDecision.tierAssignment.reasoningEffort,
-              }
-            : {}),
+          ...(() => {
+            const effectiveEffort = resolveEffectiveReasoningEffort(
+              body.reasoning_effort,
+              spbDecision.tierAssignment?.reasoningEffort,
+              isHarnessSafetyClassifierRequest
+            );
+            return effectiveEffort !== undefined ? { reasoning_effort: effectiveEffort } : {};
+          })(),
           ...(body.temperature === undefined &&
           spbDecision.tierAssignment?.temperature !== undefined
             ? {
@@ -1719,6 +1723,8 @@ async function handleChatImplementation(
         }
       }
 
+      const apexPolicy = currentTierConfig?.apexFallbackPolicy ?? "warn";
+
       // If all targets in current tier are cooled, try next tier in priority order
       if (!selectedTarget) {
         const nextTierOrder =
@@ -1728,12 +1734,32 @@ async function handleChatImplementation(
               ? (tierModels.resilient || []).concat(tierModels.apex || [])
               : (tierModels.apex || []).concat(tierModels.local || []);
 
-        for (const fallbackTarget of nextTierOrder) {
+        const fallbackPlan =
+          activeTier === "tier_1_apex"
+            ? selectApexFallbackCandidate(nextTierOrder, apexPolicy)
+            : { allowFallback: true, candidates: nextTierOrder, policy: "warn" as const };
+
+        for (const fallbackTarget of fallbackPlan.candidates) {
           if (await checkCandidateAvailable(fallbackTarget)) {
             selectedTarget = fallbackTarget;
+            if (activeTier === "tier_1_apex" && !(tierModels.apex || []).includes(fallbackTarget)) {
+              log.warn(
+                "SPB",
+                `SPB-IR tier_1_apex fallback: all configured apex candidates unavailable/cooled down; using lower-tier candidate "${fallbackTarget}"`
+              );
+            }
             break;
           }
         }
+      }
+
+      const apexBlockedError = resolveApexBlockedError(activeTier, selectedTarget, apexPolicy);
+      if (apexBlockedError) {
+        log.warn(
+          "SPB",
+          `SPB-IR tier_1_apex blocked: no apex candidate available (apexFallbackPolicy=block)`
+        );
+        return NextResponse.json(apexBlockedError.body, { status: apexBlockedError.status });
       }
 
       if (!selectedTarget) {
@@ -1833,9 +1859,14 @@ async function handleChatImplementation(
           },
     };
 
+    const effectiveEffortForLog = resolveEffectiveReasoningEffort(
+      body.reasoning_effort,
+      spbDecision?.tierAssignment?.reasoningEffort,
+      isHarnessSafetyClassifierRequest
+    );
     log.info(
       "SPB",
-      `SPB-IR Dynamic Dispatch: ${modelStr} → "${resolvedModelStr}" (tier=${activeTier}, phase=${spbDecision?.intent?.taskPhase || "DEFAULT"})`
+      `SPB-IR Dynamic Dispatch: ${modelStr} → "${resolvedModelStr}" (tier=${activeTier}, phase=${spbDecision?.intent?.taskPhase || "DEFAULT"}, reasoningEffort=${effectiveEffortForLog || "none"})`
     );
   }
 

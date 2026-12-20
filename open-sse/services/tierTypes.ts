@@ -172,6 +172,7 @@ export interface TierConfig {
     local: number;
   };
   tierModels?: TierModelsConfig;
+  apexFallbackPolicy?: "warn" | "block";
   tierProviders?: TierProvidersConfig;
   cacheThreshold?: number;
   fallbackTimeout?: number;

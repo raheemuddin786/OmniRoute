@@ -64,7 +64,7 @@ export function loadTierConfigFromDb(profileKey: string = "tier_config"): TierCo
   }
 
   try {
-    return validateTierConfig(parsed);
+    return validateTierConfig(parsed, key);
   } catch (err) {
     log.warn(
       {
