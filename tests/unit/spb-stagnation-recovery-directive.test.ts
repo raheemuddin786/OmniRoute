@@ -24,6 +24,19 @@ const { collectTierConfigWarnings, validateTierConfig, DEFAULT_TIER_CONFIG } =
 const { classifyKnownFreeModelTier } =
   await import("../../open-sse/services/spbFreeTierAutoConfig.ts");
 const { saveTierConfig, loadTierConfig } = await import("../../src/lib/db/tierConfig.ts");
+const { handleCcrRetrieve } =
+  await import("../../open-sse/services/compression/engines/ccr/index.ts");
+
+function resolveCcrPlaceholders(
+  enhancedMessages: Array<{ role?: string; content?: unknown }> | undefined,
+  sessionId: string
+): string {
+  const raw = JSON.stringify(enhancedMessages ?? []);
+  return raw.replace(/\[CCR retrieve hash=([a-f0-9]+) chars=\d+\]/g, (_m, hash: string) => {
+    const res = handleCcrRetrieve({ hash }, sessionId);
+    return typeof res?.content === "string" ? res.content : _m;
+  });
+}
 const { saveCheckpoint } = await import("../../src/lib/db/spbState.ts");
 
 const EXPECTED_RESUME_INSTRUCTION =
@@ -491,16 +504,12 @@ test("SPB stagnation directive excludes prior targetFiles on new request but kee
     !newReqTargetFiles.includes("old/a.ts"),
     `New human request must not include stale prior target file old/a.ts, got: ${JSON.stringify(newReqTargetFiles)}`
   );
-  const newReqText = formatSpbDirective(
-    "[Auto-Recovery Directive: AUTONOMOUS IMPLEMENTATION & VERIFICATION]\n{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
-    `Target files: ${newReqTargetFiles.join(", ")}. `,
-    ""
-  );
+  const newReqText = resolveCcrPlaceholders(newReqDecision.enhancedMessages, newReqSessionId);
   assert.ok(
     newReqText.includes("AUTONOMOUS IMPLEMENTATION") &&
       newReqText.includes("src/new.ts") &&
       !newReqText.includes("old/a.ts"),
-    `New human request directive must include AUTONOMOUS IMPLEMENTATION and src/new.ts without old/a.ts, got: ${newReqText}`
+    `New human request outbound text must include AUTONOMOUS IMPLEMENTATION and src/new.ts without old/a.ts, got: ${newReqText}`
   );
 
   const contSessionId = `spb-cont-targets-${Date.now()}`;
@@ -529,15 +538,9 @@ test("SPB stagnation directive excludes prior targetFiles on new request but kee
     messages: [{ role: "user", content: "continue" }],
     spbProfile: "default",
   });
-  const contTargetFiles = contDecision.tierAssignment?.guidanceContract?.targetFiles ?? [];
-  const contText = formatSpbDirective(
-    "[Auto-Recovery Directive: AUTONOMOUS IMPLEMENTATION & VERIFICATION]\n{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
-    `Target files: ${contTargetFiles.join(", ")}. `,
-    ""
-  );
   assert.ok(
-    contText.includes("old/a.ts"),
-    `Continuation directive text must include old/a.ts, got: ${contText}`
+    contDecision.tierAssignment?.guidanceContract?.targetFiles?.includes("old/a.ts"),
+    `Continuation message must include prior target file old/a.ts, got: ${JSON.stringify(contDecision.tierAssignment?.guidanceContract?.targetFiles)}`
   );
 });
 
@@ -676,11 +679,16 @@ test("validateTierConfig preserves apexFallbackPolicy and collectTierConfigWarni
 });
 
 test("saveTierConfig and loadTierConfig persist apexFallbackPolicy=block for default and named profiles", () => {
-  saveTierConfig({
-    ...DEFAULT_TIER_CONFIG,
-    apexFallbackPolicy: "block",
-  });
-  assert.equal(loadTierConfig().apexFallbackPolicy, "block");
+  const prevDefault = loadTierConfig();
+  try {
+    saveTierConfig({
+      ...DEFAULT_TIER_CONFIG,
+      apexFallbackPolicy: "block",
+    });
+    assert.equal(loadTierConfig().apexFallbackPolicy, "block");
+  } finally {
+    saveTierConfig(prevDefault);
+  }
 
   const profileName = `test-block-${Date.now()}`;
   saveTierConfig(
