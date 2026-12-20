@@ -686,6 +686,12 @@ async function createBufferedResponse(
         toolCalls.push({ id: event.id, name: event.name, input: event.input });
       }
       if (event.kind === "metadata") {
+        if (event.eventType === "message_limit" || event.eventType === "cache_performance") {
+          options.log?.info?.(
+            "CLAUDE_WEB_QUOTA",
+            JSON.stringify({ ...event.data, type: event.eventType })
+          );
+        }
         metadataEvents.push({ type: event.eventType, data: event.data });
       }
       if (event.kind === "finish") stopReason = event.stopReason;
@@ -842,6 +848,12 @@ async function queueSemanticEvent(
   }
 
   if (event.kind === "metadata") {
+    if (event.eventType === "message_limit" || event.eventType === "cache_performance") {
+      options.log?.info?.(
+        "CLAUDE_WEB_QUOTA",
+        JSON.stringify({ ...event.data, type: event.eventType })
+      );
+    }
     if (options.minimalResponse) {
       return;
     }
