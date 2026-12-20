@@ -47,6 +47,59 @@ import type { CompressionResult } from "../../types.ts";
 const ENGINE_ID = "session-dedup";
 /** Minimum block character count to be a dedup candidate. */
 export const DEFAULT_MIN_BLOCK_CHARS = 80;
+
+const PRESERVE_RECENT_MESSAGES = 6;
+const DEDUP_REF_MARKER_RE = /\[dedup:ref sha=([a-f0-9]+)\]/gi;
+
+export function expandSessionDedupMarkers<T extends { role?: string; content?: unknown }>(
+  messages: T[],
+  dedupMap: unknown
+): T[] {
+  const map = dedupMap instanceof Map ? (dedupMap as Map<string, string>) : null;
+  const historyIndex = new Map<string, string>();
+  const resolveText = (text: string): string => {
+    if (!text.includes("[dedup:ref")) return text;
+    return text.replace(DEDUP_REF_MARKER_RE, (_full, sha: string) => {
+      const original = map?.get(sha) ?? historyIndex.get(sha);
+      if (typeof original === "string") return original;
+      return `[earlier content omitted: sha=${sha}]`;
+    });
+  };
+  return messages.map((msg) => {
+    if (typeof msg.content === "string") {
+      const resolved = resolveText(msg.content);
+      for (const { block } of findSuffixBlocks(resolved.split("\n"), DEFAULT_MIN_BLOCK_CHARS)) {
+        const sha = hashBlock(block);
+        if (!historyIndex.has(sha)) historyIndex.set(sha, block);
+      }
+      return resolved === msg.content ? msg : { ...msg, content: resolved };
+    }
+    if (Array.isArray(msg.content)) {
+      let changed = false;
+      const updated = msg.content.map((part) => {
+        if (
+          part &&
+          typeof part === "object" &&
+          typeof (part as { text?: unknown }).text === "string"
+        ) {
+          const p = part as { text: string };
+          const resolved = resolveText(p.text);
+          for (const { block } of findSuffixBlocks(resolved.split("\n"), DEFAULT_MIN_BLOCK_CHARS)) {
+            const sha = hashBlock(block);
+            if (!historyIndex.has(sha)) historyIndex.set(sha, block);
+          }
+          if (resolved !== p.text) {
+            changed = true;
+            return { ...p, text: resolved };
+          }
+        }
+        return part;
+      });
+      return changed ? { ...msg, content: updated } : msg;
+    }
+    return msg;
+  });
+}
 /** Minimum number of lines a block must span to be a dedup candidate. */
 const MIN_BLOCK_LINES = 3;
 /**
@@ -245,8 +298,13 @@ function dedupMessageTexts(
   // Pass 2: for each message, find blocks that were FIRST seen in an earlier message.
   // The current turn is never rewritten: a re-read tool result replaced by a marker
   // reads to the model as a lost read, and it reads the file again another way.
+  const totalOriginalMessages = (msgTexts[msgTexts.length - 1]?.messageIndex ?? -1) + 1;
   for (const { msgIdx, messageIndex, text } of msgTexts) {
-    if (messageIndex >= currentTurnStart) continue;
+    if (
+      messageIndex >= currentTurnStart ||
+      messageIndex >= totalOriginalMessages - PRESERVE_RECENT_MESSAGES
+    )
+      continue;
     const lines = text.split("\n");
     const blocks = findSuffixBlocks(lines, minBlockChars);
 
@@ -538,6 +596,10 @@ export const sessionDedupEngine: CompressionEngine = {
 
     const messages = body["messages"];
     if (!Array.isArray(messages) || messages.length === 0) {
+      return { body, compressed: false, stats: null };
+    }
+
+    if (options?.provider && options.provider !== "claude-web") {
       return { body, compressed: false, stats: null };
     }
 

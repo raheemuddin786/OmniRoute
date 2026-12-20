@@ -691,7 +691,7 @@ export async function processSmartProxyRouting(
         requiresGuidance: tierAssignment.requiresGuidance,
       };
       console.log(
-        `[SPB Bridge] Session ${sessionId} | Stagnation recovery tier applied: ${tierAssignment.tier} (models: ${tierAssignment.recommendedModels?.join(", ")})`
+        `[SPB Bridge] Session ${sessionId} | Stagnation recovery tier applied: ${tierAssignment.tier} (models: ${tierAssignment.recommendedModels?.length ? tierAssignment.recommendedModels.join(", ") : "dynamic candidates"})`
       );
     } else if (_priorStagnationRecovered && tierAssignment.tier === "tier_3_local") {
       // Prevent ping-ponging back to tier_3_local on subsequent tool turns after stagnation recovery

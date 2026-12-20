@@ -4,6 +4,7 @@ import type {
 } from "../utils/providerHttpAttempts.ts";
 import { finalizeTranslatedRequest } from "./chatCore/translatedRequestFinalize.ts";
 import { isPassiveCodex } from "../services/tokenRefresh/passiveCodex.ts";
+import { expandSessionDedupMarkers } from "../services/compression/engines/session-dedup/index.ts";
 import {
   injectMemoryAndSkills,
   mergeInjectedFallbackOwnerNames,
@@ -1917,7 +1918,7 @@ async function handleChatCoreInner({
       const now = Date.now();
       const cached = _comboLimitsCache.get(comboName);
       if (cached && now - cached.ts < COMBO_LIMITS_TTL) {
-        contextLimit = cached.limit;
+        contextLimit = Math.min(contextLimit, cached.limit);
         log?.debug?.("CONTEXT", `Combo context limit (cached): ${contextLimit} for ${comboName}`);
       } else {
         log?.info?.("CONTEXT", `Attempting to resolve combo limits for comboName=${comboName}`);
@@ -1968,7 +1969,7 @@ async function handleChatCoreInner({
             comboTargetLimits,
             comboContextLength,
           });
-          contextLimit = resolved.limit;
+          contextLimit = Math.min(contextLimit, resolved.limit);
           // Cache the resolved limit
           _comboLimitsCache.set(comboName, { limit: contextLimit, ts: now });
           log?.info?.(
@@ -2622,6 +2623,19 @@ async function handleChatCoreInner({
     (body as Record<string, unknown>).__sessionDedupMap__ instanceof Map
       ? ((body as Record<string, unknown>).__sessionDedupMap__ as Map<string, string>)
       : undefined;
+  if (Array.isArray((translatedBody as Record<string, unknown>)?.messages)) {
+    const expanded = expandSessionDedupMarkers(
+      (translatedBody as Record<string, unknown>).messages as Array<{ role?: string; content?: unknown }>,
+      sessionDedupMap
+    );
+    const leftoverMatches = JSON.stringify(expanded).match(/\[dedup:ref sha=[a-f0-9]+\]/gi);
+    if (leftoverMatches && leftoverMatches.length > 0) {
+      log?.warn?.("COMPRESSION", `Stripping ${leftoverMatches.length} leftover [dedup:ref] marker(s) before dispatch`);
+    } else {
+      log?.debug?.("COMPRESSION", "Outgoing body verified: 0 [dedup:ref] markers");
+    }
+    (translatedBody as Record<string, unknown>).messages = expanded;
+  }
   const dedupRequestBody = { ...translatedBody, model: `${provider}/${model}`, stream };
   const dedupEnabled = shouldDeduplicate(dedupRequestBody);
   // Namespaced by the calling API key AND the selected provider connection: dedup

@@ -368,7 +368,7 @@ export function resolveSessionDedupMarkers(
   const map = dedupMap instanceof Map ? dedupMap : null;
   const historyIndex = new Map<string, string>();
   return messages.map((msg) => {
-    const resolvedContent = msg.content.replace(DEDUP_REF_MARKER_RE, (full, sha: string) => {
+    const resolvedContent = msg.content.replace(DEDUP_REF_MARKER_RE, (_full, sha: string) => {
       const original = map?.get(sha) ?? historyIndex.get(sha);
       if (typeof original === "string") return original;
       if (!warnedUnresolvedDedupShas.has(sha)) {
@@ -378,7 +378,7 @@ export function resolveSessionDedupMarkers(
           `[claude-web] Unresolved [dedup:ref sha=${sha}] marker (not found in sessionDedupMap)`
         );
       }
-      return full;
+      return `[earlier content omitted: sha=${sha}]`;
     });
     indexMessageSuffixBlocks(resolvedContent, historyIndex);
     return {
