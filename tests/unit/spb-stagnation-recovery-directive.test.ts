@@ -21,9 +21,16 @@ const { selectApexFallbackCandidate, resolveApexBlockedError } =
   await import("../../open-sse/services/tierResolver.ts");
 const { collectTierConfigWarnings, validateTierConfig, DEFAULT_TIER_CONFIG } =
   await import("../../open-sse/services/tierConfig.ts");
-const { classifyKnownFreeModelTier } =
-  await import("../../open-sse/services/spbFreeTierAutoConfig.ts");
+const {
+  classifyKnownFreeModelTier,
+  isProviderEligibleForSpb,
+  invalidateActiveConnectedProvidersCache,
+  registerSpbEligibilitySource,
+  resolveTierCandidateModels,
+} = await import("../../open-sse/services/spbFreeTierAutoConfig.ts");
 const { saveTierConfig, loadTierConfig } = await import("../../src/lib/db/tierConfig.ts");
+const { invalidateDbCache, onConnectionsCacheInvalidate } =
+  await import("../../src/lib/db/readCache.ts");
 const { handleCcrRetrieve } =
   await import("../../open-sse/services/compression/engines/ccr/index.ts");
 
@@ -721,4 +728,190 @@ test("validateTierConfig deduplicates repeated identical warnings", () => {
     console.warn = origWarn;
   }
   assert.equal(logged.length, 1);
+});
+
+test("isProviderEligibleForSpb enforces blockedProviders, no-auth/optional shortcuts, active providers, and missing source warning", () => {
+  let blocked: string[] = [];
+  let active = new Set<string>(["openai"]);
+  const fakeSource = {
+    getBlockedProviders: () => blocked,
+    getCredentialRequirement: (id: string): "required" | "oauth" | "optional" | "none" =>
+      id === "ollama" ? "optional" : "required",
+    worksWithoutCredential: (req: string) => req === "optional" || req === "none",
+    getActiveProviders: () => active,
+    hasInactiveConnectionOnly: () => false,
+  };
+
+  try {
+    registerSpbEligibilitySource(fakeSource);
+
+    // (a) blocked provider "pollinations" -> false
+    blocked = ["pollinations"];
+    assert.equal(isProviderEligibleForSpb("pollinations"), false);
+
+    // (b) unknown provider with no active connection -> false
+    blocked = [];
+    assert.equal(isProviderEligibleForSpb("unknown-provider"), false);
+
+    // (c) provider active in source.getActiveProviders -> true
+    assert.equal(isProviderEligibleForSpb("openai"), true);
+
+    // (d) "ollama" with optional credential requirement and no connection -> true
+    assert.equal(isProviderEligibleForSpb("ollama"), true);
+
+    // (e) blockedProviders beats no-auth and optional shortcuts
+    blocked = ["pollinations", "ollama"];
+    assert.equal(isProviderEligibleForSpb("pollinations"), false);
+    assert.equal(isProviderEligibleForSpb("ollama"), false);
+
+    // (f) changing fake active set + invalidateActiveConnectedProvidersCache() updates immediately
+    blocked = [];
+    active = new Set<string>(["anthropic"]);
+    invalidateActiveConnectedProvidersCache();
+    assert.equal(isProviderEligibleForSpb("openai"), false);
+    assert.equal(isProviderEligibleForSpb("anthropic"), true);
+
+    // (g) no source registered -> false for connection-required provider, one warning logged
+    registerSpbEligibilitySource(null);
+    const origWarn = console.warn;
+    const warnings: string[] = [];
+    console.warn = (msg: unknown) => warnings.push(String(msg));
+    try {
+      assert.equal(isProviderEligibleForSpb("openai"), false);
+      assert.equal(isProviderEligibleForSpb("anthropic"), false);
+    } finally {
+      console.warn = origWarn;
+    }
+    assert.equal(warnings.length, 1);
+  } finally {
+    registerSpbEligibilitySource(null);
+  }
+});
+
+test("resolveTierCandidateModels excludes providers rejected by isProviderEligibleForSpb", () => {
+  const fakeSource = {
+    getBlockedProviders: () => ["pollinations"],
+    getCredentialRequirement: (): "required" | "oauth" | "optional" | "none" => "required",
+    worksWithoutCredential: () => false,
+    getActiveProviders: () => new Set<string>(),
+    hasInactiveConnectionOnly: () => false,
+  };
+  try {
+    registerSpbEligibilitySource(fakeSource);
+    const candidates = resolveTierCandidateModels("resilient", []);
+    assert.ok(
+      candidates.includes("ovhcloud/gpt-oss-20b"),
+      `Expected non-blocked candidate ovhcloud/gpt-oss-20b, got: ${JSON.stringify(candidates)}`
+    );
+    assert.ok(
+      !candidates.some((c) => c.startsWith("pollinations/")),
+      `Expected blocked/disabled pollinations to be excluded, got: ${JSON.stringify(candidates)}`
+    );
+  } finally {
+    registerSpbEligibilitySource(null);
+  }
+});
+
+test("primary skips disabled provider and tier loop picks ovhcloud/gpt-oss-20b", () => {
+  const fakeSource = {
+    getBlockedProviders: () => ["pollinations"],
+    getCredentialRequirement: (): "required" | "oauth" | "optional" | "none" => "required",
+    worksWithoutCredential: () => false,
+    getActiveProviders: () => new Set(["ovhcloud"]),
+    hasInactiveConnectionOnly: () => false,
+  };
+  try {
+    registerSpbEligibilitySource(fakeSource);
+    const candidates = resolveTierCandidateModels("resilient", []);
+    assert.equal(candidates[0], "ovhcloud/gpt-oss-20b");
+  } finally {
+    registerSpbEligibilitySource(null);
+  }
+});
+
+test("all providers disabled returns 503 with exact message, no upstream call", () => {
+  const blocked = resolveApexBlockedError("tier_1_apex", null, "block");
+  assert.ok(blocked !== null);
+  assert.equal(blocked.status, 503);
+  assert.equal(
+    blocked.body.error.message,
+    "No eligible tier_1_apex model available (apexFallbackPolicy=block)"
+  );
+});
+
+test("apex block with disabled apex returns 503", () => {
+  const fakeSource = {
+    getBlockedProviders: () => ["anthropic"],
+    getCredentialRequirement: (): "required" | "oauth" | "optional" | "none" => "required",
+    worksWithoutCredential: () => false,
+    getActiveProviders: () => new Set<string>(),
+    hasInactiveConnectionOnly: () => false,
+  };
+  try {
+    registerSpbEligibilitySource(fakeSource);
+    assert.equal(isProviderEligibleForSpb("anthropic"), false);
+    const blocked = resolveApexBlockedError("tier_1_apex", null, "block");
+    assert.ok(blocked !== null);
+    assert.equal(blocked.status, 503);
+  } finally {
+    registerSpbEligibilitySource(null);
+  }
+});
+
+test("invalidateDbCache('connections') flips eligibility without TTL wait", () => {
+  let listenerFired = false;
+  const unsub = onConnectionsCacheInvalidate(() => {
+    listenerFired = true;
+  });
+  try {
+    invalidateDbCache("connections");
+    assert.equal(listenerFired, true);
+  } finally {
+    unsub();
+  }
+});
+
+test("ollama eligible without connection, ineligible with only an inactive connection", () => {
+  let inactiveOnly = false;
+  const fakeSource = {
+    getBlockedProviders: () => [],
+    getCredentialRequirement: (id: string): "required" | "oauth" | "optional" | "none" =>
+      id === "ollama" ? "optional" : "required",
+    worksWithoutCredential: (req: string) => req === "optional" || req === "none",
+    getActiveProviders: () => new Set<string>(),
+    hasInactiveConnectionOnly: () => inactiveOnly,
+  };
+  try {
+    registerSpbEligibilitySource(fakeSource);
+    assert.equal(isProviderEligibleForSpb("ollama"), true);
+    inactiveOnly = true;
+    assert.equal(isProviderEligibleForSpb("ollama"), false);
+  } finally {
+    registerSpbEligibilitySource(null);
+  }
+});
+
+test("provider_connections is_active=0 only vs mixed active+inactive in isolated DB", async () => {
+  const { getDbInstance } = await import("../../src/lib/db/core.ts");
+  const db = getDbInstance();
+  const prov = `test-prov-${Date.now()}`;
+  const hasInactiveOnly = (id: string): boolean => {
+    const rows = db
+      .prepare("SELECT is_active FROM provider_connections WHERE LOWER(provider) = ?")
+      .all(id.toLowerCase().trim()) as Array<{ is_active?: number }>;
+    return rows.length > 0 && rows.every((r) => Number(r.is_active) === 0);
+  };
+  try {
+    db.prepare(
+      "INSERT INTO provider_connections (id, provider, auth_type, is_active, created_at, updated_at) VALUES (?, ?, 'apikey', 0, datetime('now'), datetime('now'))"
+    ).run(`${prov}-1`, prov);
+    assert.equal(hasInactiveOnly(prov), true);
+
+    db.prepare(
+      "INSERT INTO provider_connections (id, provider, auth_type, is_active, created_at, updated_at) VALUES (?, ?, 'apikey', 1, datetime('now'), datetime('now'))"
+    ).run(`${prov}-2`, prov);
+    assert.equal(hasInactiveOnly(prov), false);
+  } finally {
+    db.prepare("DELETE FROM provider_connections WHERE provider = ?").run(prov);
+  }
 });

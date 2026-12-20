@@ -184,6 +184,69 @@ export interface FreeTierDiscoveredModel {
 let cachedActiveProviders: { timestamp: number; providers: Set<string> } | null = null;
 const CACHE_TTL_MS = 30_000;
 
+export interface SpbEligibilitySource {
+  getBlockedProviders(): string[];
+  getCredentialRequirement(id: string): "required" | "oauth" | "optional" | "none";
+  worksWithoutCredential(req: string): boolean;
+  getActiveProviders(): Set<string>;
+  hasInactiveConnectionOnly(id: string): boolean;
+}
+
+let registeredEligibilitySource: SpbEligibilitySource | null = null;
+let warnedMissingEligibilitySource = false;
+
+export function registerSpbEligibilitySource(source: SpbEligibilitySource | null): void {
+  registeredEligibilitySource = source;
+  if (source) {
+    warnedMissingEligibilitySource = false;
+  }
+}
+
+export function invalidateActiveConnectedProvidersCache(): void {
+  cachedActiveProviders = null;
+}
+
+export function isProviderEligibleForSpb(
+  provider: string,
+  options?: { blockedProviders?: Set<string> | string[] }
+): boolean {
+  const normalized = (provider || "").toLowerCase().trim();
+  if (!normalized) return false;
+
+  const blocked =
+    options?.blockedProviders ?? registeredEligibilitySource?.getBlockedProviders() ?? undefined;
+  if (blocked) {
+    const blockedSet =
+      blocked instanceof Set ? blocked : new Set(blocked.map((p) => p.toLowerCase().trim()));
+    if (blockedSet.has(normalized)) return false;
+  }
+
+  if (registeredEligibilitySource?.hasInactiveConnectionOnly(normalized)) {
+    return false;
+  }
+
+  if (GENUINE_NOAUTH_PROVIDERS.has(normalized)) {
+    return true;
+  }
+
+  if (!registeredEligibilitySource) {
+    if (!warnedMissingEligibilitySource) {
+      warnedMissingEligibilitySource = true;
+      console.warn(
+        "[SPB] No SpbEligibilitySource registered; treating connection-required providers as ineligible"
+      );
+    }
+    return false;
+  }
+
+  const req = registeredEligibilitySource.getCredentialRequirement(normalized);
+  if (registeredEligibilitySource.worksWithoutCredential(req)) {
+    return true;
+  }
+
+  return registeredEligibilitySource.getActiveProviders().has(normalized);
+}
+
 export function getActiveConnectedProviders(): Set<string> {
   const now = Date.now();
   if (cachedActiveProviders && now - cachedActiveProviders.timestamp < CACHE_TTL_MS) {
@@ -647,6 +710,7 @@ export function resolveTierCandidateModels(
       : null;
 
   const allVerifiedFreeModels = discoverAvailableFreeTierModels()
+    .filter((m) => isProviderEligibleForSpb(m.provider))
     .filter((m) => !selectedProvSet || selectedProvSet.has(m.provider.toLowerCase()))
     .filter((m) => {
       const liveSet = syncedByProvider.get(m.provider.toLowerCase());

@@ -7,6 +7,8 @@ import {
 } from "@omniroute/open-sse/services/tierResolver";
 import { hasQoderCallerTools } from "@omniroute/open-sse/services/qoderCapabilities";
 import { resolveEffectiveReasoningEffort } from "@omniroute/open-sse/services/learnedReasoningEffortCaps";
+import "@/sse/services/spbEligibilitySource";
+import { isProviderEligibleForSpb } from "@omniroute/open-sse/services/spbFreeTierAutoConfig";
 import { getRequestedModelEndpointMismatch } from "@/lib/providerModels/modelEndpointGuard";
 import { randomUUID } from "crypto";
 import { resolveChatRequestBody } from "./requestBody";
@@ -1646,6 +1648,9 @@ async function handleChatImplementation(
     const checkCandidateAvailable = async (candidateModelStr: string): Promise<boolean> => {
       try {
         const { provider, resolvedModel } = getTargetProvider(candidateModelStr);
+        if (!provider || !isProviderEligibleForSpb(provider)) {
+          return false;
+        }
         const creds = await getProviderCredentialsWithQuotaPreflight(
           provider,
           null,
@@ -1762,15 +1767,20 @@ async function handleChatImplementation(
         return NextResponse.json(apexBlockedError.body, { status: apexBlockedError.status });
       }
 
-      if (!selectedTarget) {
-        selectedTarget =
-          spbDecision?.selectedModel ||
-          configuredTargets[0] ||
-          (activeTier === "tier_1_apex"
-            ? tierModels.resilient?.[0] || tierModels.local?.[0]
-            : activeTier === "tier_3_local"
-              ? tierModels.resilient?.[0] || tierModels.apex?.[0]
-              : tierModels.apex?.[0] || tierModels.local?.[0]);
+      if (!selectedTarget && tierMode === "user") {
+        log.warn(
+          "SPB",
+          `SPB-IR ${activeTier}: no eligible provider available in user-configured tierModels`
+        );
+        return NextResponse.json(
+          {
+            error: {
+              message: `No eligible provider available for ${activeTier} (tierMode=user)`,
+              type: "server_error",
+            },
+          },
+          { status: 503 }
+        );
       }
 
       // Fallback: If no custom model is configured in the tier, resolve candidates dynamically
@@ -2229,7 +2239,10 @@ async function handleChatImplementation(
           (m: string) =>
             typeof m === "string" && m.trim() && m !== resolvedModelStr && m !== combo.name
         );
-        const uniqueCandidates = Array.from(new Set(candidateTierModels));
+        const uniqueCandidates = Array.from(new Set(candidateTierModels)).filter((m: string) => {
+          const { provider } = getTargetProvider(m);
+          return Boolean(provider) && isProviderEligibleForSpb(provider);
+        });
 
         for (const altModel of uniqueCandidates) {
           if (request?.signal?.aborted || clientRawRequest?.signal?.aborted) {
@@ -2535,7 +2548,10 @@ async function handleChatImplementation(
         rawCandidates = rawCandidates.filter((m: string) => userModelsForTier.includes(m));
       }
 
-      const candidates = rawCandidates;
+      const candidates = rawCandidates.filter((m: string) => {
+        const { provider } = getTargetProvider(m);
+        return Boolean(provider) && isProviderEligibleForSpb(provider);
+      });
       for (const altModel of candidates) {
         if (request?.signal?.aborted || clientRawRequest?.signal?.aborted) {
           log.info("SPB_FALLBACK", "Client disconnected (499) — stopping SPB fallback loop");

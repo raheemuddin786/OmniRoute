@@ -398,6 +398,15 @@ export function invalidateConnectionUpdate(
  * writes (create/update/delete) must keep the default (omit this flag) so
  * the catalog still reflects them immediately.
  */
+const connectionsInvalidateListeners = new Set<() => void>();
+
+export function onConnectionsCacheInvalidate(cb: () => void): () => void {
+  connectionsInvalidateListeners.add(cb);
+  return () => {
+    connectionsInvalidateListeners.delete(cb);
+  };
+}
+
 export function invalidateDbCache(
   scope?: "settings" | "pricing" | "connections" | "combos" | "nodes" | "model-capabilities",
   id?: string,
@@ -412,6 +421,9 @@ export function invalidateDbCache(
       connectionByIdCache.invalidate(id);
     } else {
       connectionByIdCache.invalidate();
+    }
+    for (const cb of connectionsInvalidateListeners) {
+      cb();
     }
   }
   if (!scope || scope === "nodes") nodesCache.invalidate();
