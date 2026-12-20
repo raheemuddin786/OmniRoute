@@ -1648,7 +1648,12 @@ async function handleChatImplementation(
     // Helper to check if a model target is available via existing preflight without duplicating logic
     const checkCandidateAvailable = async (candidateModelStr: string): Promise<boolean> => {
       try {
-        const { provider, model: resolvedModel } = await getModelInfo(candidateModelStr);
+        const modelInfo = await getModelInfo(candidateModelStr);
+        if (modelInfo?.errorType === "model_not_found") {
+          return false;
+        }
+        const provider = comboCheckProvider(candidateModelStr, modelInfo);
+        const resolvedModel = modelInfo.model || candidateModelStr;
         if (!provider || !isProviderEligibleForSpb(provider)) {
           return false;
         }
@@ -1685,10 +1690,16 @@ async function handleChatImplementation(
       }
     };
 
+    const apexPolicy = currentTierConfig?.apexFallbackPolicy ?? "warn";
+
     if (tierMode === "user") {
       // In user mode: strictly select from the user-configured models for this tier.
       // Truthful reporting: do NOT cross-fallback to other tiers or auto-discovered free models.
-      if (spbDecision?.selectedModel && configuredTargets.includes(spbDecision.selectedModel)) {
+      if (
+        spbDecision?.selectedModel &&
+        configuredTargets.includes(spbDecision.selectedModel) &&
+        (await checkCandidateAvailable(spbDecision.selectedModel))
+      ) {
         selectedTarget = spbDecision.selectedModel;
       } else if (configuredTargets.length > 0) {
         for (const target of configuredTargets) {
@@ -1698,7 +1709,19 @@ async function handleChatImplementation(
           }
         }
         if (!selectedTarget) {
-          selectedTarget = configuredTargets[0];
+          for (const target of configuredTargets) {
+            try {
+              const info = await getModelInfo(target);
+              if (info?.errorType === "model_not_found") continue;
+              const provider = comboCheckProvider(target, info);
+              if (provider && isProviderEligibleForSpb(provider)) {
+                selectedTarget = target;
+                break;
+              }
+            } catch {
+              // Skip unresolvable target
+            }
+          }
         }
       } else {
         log.error(
@@ -1730,8 +1753,6 @@ async function handleChatImplementation(
         }
       }
 
-      const apexPolicy = currentTierConfig?.apexFallbackPolicy ?? "warn";
-
       // If all targets in current tier are cooled, try next tier in priority order
       if (!selectedTarget) {
         const nextTierOrder =
@@ -1759,82 +1780,82 @@ async function handleChatImplementation(
           }
         }
       }
+    }
 
-      const apexBlockedError = resolveApexBlockedError(activeTier, selectedTarget, apexPolicy);
-      if (apexBlockedError) {
-        log.warn(
+    const apexBlockedError = resolveApexBlockedError(activeTier, selectedTarget, apexPolicy);
+    if (apexBlockedError) {
+      log.warn(
+        "SPB",
+        `SPB-IR tier_1_apex blocked: no apex candidate available (apexFallbackPolicy=block)`
+      );
+      return errorResponse(apexBlockedError.status, apexBlockedError.body.error.message);
+    }
+
+    if (!selectedTarget && tierMode === "user") {
+      log.warn(
+        "SPB",
+        `SPB-IR ${activeTier}: no eligible provider available in user-configured tierModels`
+      );
+      return errorResponse(503, `No eligible provider available for ${activeTier} (tierMode=user)`);
+    }
+
+    // Fallback: If no custom model is configured in the tier, resolve candidates dynamically
+    // from auto-discovered free tier models (resolveTierCandidateModels honors onlyFreeTierModels).
+    // Skip dynamic discovery when tierMode is "user" — user mode means only manually configured models.
+    // Fallback: If no custom model is configured in the tier, resolve candidates dynamically
+    // from auto-discovered free tier models (resolveTierCandidateModels honors onlyFreeTierModels).
+    // Skip dynamic discovery when tierMode is "user" — user mode means only manually configured models.
+    if (!selectedTarget && tierMode !== "user") {
+      let dynamicCandidates: string[] = [];
+      try {
+        dynamicCandidates = resolveTierCandidateModels(tierKey, [], {
+          onlyFreeTierModels: currentTierConfig?.onlyFreeTierModels === true,
+          tierMode,
+          tierProviders: currentTierConfig?.tierProviders?.[tierKey] || [],
+        });
+      } catch (err) {
+        log.error(
           "SPB",
-          `SPB-IR tier_1_apex blocked: no apex candidate available (apexFallbackPolicy=block)`
+          `resolveTierCandidateModels(${tierKey}) failed: ${err instanceof Error ? err.message : String(err)}`
         );
-        return errorResponse(apexBlockedError.status, apexBlockedError.body.error.message);
       }
-
-      if (!selectedTarget && tierMode === "user") {
-        log.warn(
+      if (dynamicCandidates.length > 0) {
+        log.info(
           "SPB",
-          `SPB-IR ${activeTier}: no eligible provider available in user-configured tierModels`
+          `SPB-IR Dynamic Dispatch: ${modelStr} → combo spb:${activeTier} (${dynamicCandidates.length} candidates, phase=${spbDecision?.intent?.taskPhase || "DEFAULT"})`
         );
-        return errorResponse(
-          503,
-          `No eligible provider available for ${activeTier} (tierMode=user)`
-        );
-      }
-
-      // Fallback: If no custom model is configured in the tier, resolve candidates dynamically
-      // from auto-discovered free tier models (resolveTierCandidateModels honors onlyFreeTierModels).
-      // Skip dynamic discovery when tierMode is "user" — user mode means only manually configured models.
-      if (!selectedTarget && tierMode !== "user") {
-        let dynamicCandidates: string[] = [];
-        try {
-          dynamicCandidates = resolveTierCandidateModels(tierKey, [], {
-            onlyFreeTierModels: currentTierConfig?.onlyFreeTierModels === true,
-            tierMode,
-            tierProviders: currentTierConfig?.tierProviders?.[tierKey] || [],
-          });
-        } catch (err) {
-          log.error(
-            "SPB",
-            `resolveTierCandidateModels(${tierKey}) failed: ${err instanceof Error ? err.message : String(err)}`
-          );
-        }
-        if (dynamicCandidates.length > 0) {
-          log.info(
-            "SPB",
-            `SPB-IR Dynamic Dispatch: ${modelStr} → combo spb:${activeTier} (${dynamicCandidates.length} candidates, phase=${spbDecision?.intent?.taskPhase || "DEFAULT"})`
-          );
-          return handleComboChat({
-            body: { ...body, _spbActive: true, _spbDecision: spbDecision },
-            combo: {
-              name: `spb:${activeTier}`,
-              strategy: "priority",
-              models: dynamicCandidates,
-            },
-            handleSingleModel: (
-              targetBody: Record<string, unknown>,
-              targetModel: string,
-              targetOptions?: Record<string, unknown>
-            ) =>
-              handleSingleModelChat(
-                targetBody,
-                targetModel,
-                clientRawRequest,
-                request,
-                `spb:${activeTier}`,
-                apiKeyInfo,
-                telemetry,
-                {
-                  sessionId,
-                  sessionAffinityKey,
-                  ...targetOptions,
-                }
-              ),
-            log,
-            clientRawRequest,
-            ccSessionId: sessionId,
-            apiKeyInfo,
-            userAgent: request?.headers?.get("user-agent") || "",
-          });
-        }
+        return handleComboChat({
+          body: { ...body, _spbActive: true, _spbDecision: spbDecision },
+          combo: {
+            name: `spb:${activeTier}`,
+            strategy: "priority",
+            models: dynamicCandidates,
+          },
+          handleSingleModel: (
+            targetBody: Record<string, unknown>,
+            targetModel: string,
+            targetOptions?: Record<string, unknown>
+          ) =>
+            handleSingleModelChat(
+              targetBody,
+              targetModel,
+              clientRawRequest,
+              request,
+              `spb:${activeTier}`,
+              apiKeyInfo,
+              telemetry,
+              {
+                sessionId,
+                sessionAffinityKey,
+                ...targetOptions,
+              }
+            ),
+          log,
+          clientRawRequest,
+          ccSessionId: sessionId,
+          apiKeyInfo,
+          userAgent: request?.headers?.get("user-agent") || "",
+        });
       }
     }
 

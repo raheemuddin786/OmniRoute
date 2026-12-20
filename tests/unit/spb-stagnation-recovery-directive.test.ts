@@ -915,3 +915,175 @@ test("provider_connections is_active=0 only vs mixed active+inactive in isolated
     db.prepare("DELETE FROM provider_connections WHERE provider = ?").run(prov);
   }
 });
+
+test("real handleChat SPB eligibility: skips disabled provider, 503 when none eligible, 503 on apex block", async () => {
+  const { createChatPipelineHarness } = await import("../integration/_chatPipelineHarness.ts");
+  const { invalidateTierConfigCache } = await import("../../open-sse/services/tierResolver.ts");
+  const harness = (await createChatPipelineHarness("spb-chat-eligibility")) as {
+    BaseExecutor: { prototype: { execute: (...args: unknown[]) => Promise<unknown> } };
+    buildRequest: (opts: unknown) => Request;
+    handleChat: (req: Request) => Promise<Response>;
+    resetStorage: () => Promise<void>;
+  };
+  const { BaseExecutor, buildRequest, handleChat, resetStorage } = harness;
+  const origExecute = BaseExecutor.prototype.execute;
+
+  try {
+    await resetStorage();
+    const providersDb = await import("../../src/lib/db/providers.ts");
+    const { getDbInstance } = await import("../../src/lib/db/core.ts");
+    const { invalidateDbCache } = await import("../../src/lib/db/readCache.ts");
+    const db = getDbInstance();
+    const setTierProfile = (
+      profile: string,
+      tierModels: { apex: string[]; resilient: string[]; local: string[] },
+      apexFallbackPolicy: "warn" | "block"
+    ) => {
+      saveTierConfig(
+        {
+          ...DEFAULT_TIER_CONFIG,
+          spbEnabled: true,
+          tierModels,
+          tierModes: { apex: "user", resilient: "user", local: "user" },
+          apexFallbackPolicy,
+        },
+        profile
+      );
+      invalidateTierConfigCache(profile);
+    };
+    await providersDb.createProviderConnection({
+      provider: "ovhcloud",
+      authType: "apikey",
+      apiKey: "test-ovh-key",
+      isActive: true,
+      name: "ovh-test",
+    });
+    await providersDb.createProviderConnection({
+      provider: "pollinations",
+      authType: "apikey",
+      apiKey: "test-pol-key",
+      isActive: false,
+      name: "pol-disabled",
+    });
+    invalidateDbCache("connections");
+    const calledModels: string[] = [];
+    BaseExecutor.prototype.execute = async function ({ model }: { model: string }) {
+      calledModels.push(model);
+      return {
+        response: new Response(
+          JSON.stringify({
+            id: "chatcmpl_spb_test",
+            object: "chat.completion",
+            model,
+            choices: [
+              { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
+            ],
+            usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        ),
+        url: "http://localhost/mock",
+        headers: {},
+      };
+    };
+
+    // (a) Disabled provider's candidate is skipped and next model is selected
+    setTierProfile(
+      "test-profile",
+      {
+        apex: ["pollinations/openai"],
+        resilient: ["pollinations/openai", "ovhcloud/gpt-oss-20b"],
+        local: ["ovhcloud/gpt-oss-20b"],
+      },
+      "warn"
+    );
+
+    const resA = await handleChat(
+      buildRequest({
+        body: {
+          model: "auto/spb:test-profile",
+          messages: [{ role: "user", content: "fix the bug in src/app.ts" }],
+          stream: false,
+        },
+      })
+    );
+    assert.equal(resA.status, 200, await resA.clone().text());
+    assert.ok(
+      calledModels.includes("gpt-oss-20b"),
+      `expected gpt-oss-20b to be called, got ${JSON.stringify(calledModels)}`
+    );
+    assert.ok(
+      !calledModels.includes("openai"),
+      `expected disabled pollinations/openai to be skipped, got ${JSON.stringify(calledModels)}`
+    );
+
+    // (b) Nothing eligible returns 503 with exact message
+    db.prepare(
+      "UPDATE provider_connections SET is_active = 0 WHERE LOWER(provider) = 'ovhcloud'"
+    ).run();
+    invalidateDbCache("connections");
+    const resB = await handleChat(
+      buildRequest({
+        body: {
+          model: "auto/spb:test-profile",
+          messages: [{ role: "user", content: "fix the bug in src/app.ts" }],
+          stream: false,
+        },
+      })
+    );
+    assert.equal(resB.status, 503);
+    const bodyB = await resB.json();
+    assert.equal(
+      bodyB.error?.message,
+      "No eligible provider available for tier_2_resilient (tierMode=user)"
+    );
+
+    // (c) Apex block returns 503
+    db.prepare(
+      "UPDATE provider_connections SET is_active = 1 WHERE LOWER(provider) = 'ovhcloud'"
+    ).run();
+    invalidateDbCache("connections");
+    setTierProfile(
+      "test-profile",
+      {
+        apex: ["pollinations/openai"],
+        resilient: ["ovhcloud/gpt-oss-20b"],
+        local: ["ovhcloud/gpt-oss-20b"],
+      },
+      "block"
+    );
+    const resC = await handleChat(
+      buildRequest({
+        body: {
+          model: "auto/spb:test-profile",
+          messages: [{ role: "user", content: "architect a new distributed cache system" }],
+          stream: false,
+        },
+      })
+    );
+    assert.equal(resC.status, 503);
+    const bodyC = await resC.json();
+    assert.equal(
+      bodyC.error?.message,
+      "No eligible tier_1_apex model available (apexFallbackPolicy=block)"
+    );
+
+    test("invalidateTierConfigCache clears cached named profile config", async () => {
+      const { invalidateTierConfigCache, getTierConfig } =
+        await import("../../open-sse/services/tierResolver.ts");
+      saveTierConfig(
+        { ...DEFAULT_TIER_CONFIG, spbEnabled: true, apexFallbackPolicy: "warn" },
+        "cache-test-x"
+      );
+      assert.equal(getTierConfig("cache-test-x").apexFallbackPolicy, "warn");
+      saveTierConfig(
+        { ...DEFAULT_TIER_CONFIG, spbEnabled: true, apexFallbackPolicy: "block" },
+        "cache-test-x"
+      );
+      invalidateTierConfigCache("cache-test-x");
+      assert.equal(getTierConfig("cache-test-x").apexFallbackPolicy, "block");
+    });
+  } finally {
+    BaseExecutor.prototype.execute = origExecute;
+  }
+});

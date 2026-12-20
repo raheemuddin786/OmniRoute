@@ -454,6 +454,14 @@ export function getTierConfig(profileName?: string): TierConfig {
   return { ...currentConfig };
 }
 
+export function invalidateTierConfigCache(profileName?: string): void {
+  if (profileName) {
+    namedProfileConfigs.delete(profileName);
+  } else {
+    namedProfileConfigs.clear();
+  }
+}
+
 export function setNamedTierConfig(profileName: string, config: TierConfig): void {
   namedProfileConfigs.set(profileName, config);
 }
