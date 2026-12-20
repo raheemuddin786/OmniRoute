@@ -8,13 +8,17 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omniroute-spb-stagnation-"
 process.env.DATA_DIR = tmpDir;
 process.env.OMNIROUTE_DATA_DIR = tmpDir;
 
-const { processSmartProxyRouting, formatSpbDirective, assertSpbPrompts } =
-  await import("../../open-sse/services/spb/proxyBridge.ts");
+const {
+  processSmartProxyRouting,
+  formatSpbDirective,
+  assertSpbPrompts,
+  extractLatestHumanRequestText,
+} = await import("../../open-sse/services/spb/proxyBridge.ts");
 const { validateTier3Execution } = await import("../../open-sse/services/spb/tieredRegistry.ts");
 const { saveCheckpoint } = await import("../../src/lib/db/spbState.ts");
 
 const EXPECTED_RESUME_INSTRUCTION =
-  "Do not re-read already-inspected files or restart from scratch; resume from your latest findings and act on the user's latest message.";
+  "Do not re-read already-inspected files unless their content is no longer visible in this conversation (for example replaced by an [earlier content omitted] marker), and then read only the specific file you need; do not restart from scratch; resume from your latest findings and act on the user's most recent request.";
 
 test("SPB stagnation recovery directive instructs not to re-read/restart and acts on latest message", async () => {
   const sessionId = `spb-stagnation-${Date.now()}`;
@@ -217,12 +221,14 @@ test("SPB stagnation recovery directive instructs not to re-read/restart and act
   assert.equal(tier3Invalid.tier, "tier_2_resilient");
   assert.ok(typeof tier3Invalid.reason === "string" && tier3Invalid.reason.length > 0);
 
-  // formatSpbDirective preserves $& and $$ literally in targetSummary
+  // formatSpbDirective preserves $& and $$ literally in targetSummary and latestRequestSummary
   const formatted = formatSpbDirective(
-    "Prefix {{targetSummary}}{{resumeInstruction}}Suffix",
-    "Target files: src/$&/$$.ts. "
+    "Prefix {{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}Suffix",
+    "Target files: src/$&/$$.ts. ",
+    'Latest user request: "Fix $& and $$". '
   );
   assert.ok(formatted.includes("Target files: src/$&/$$.ts. "));
+  assert.ok(formatted.includes('Latest user request: "Fix $& and $$". '));
 
   // DIRECT ANSWER on INSPECTION_SYNTHESIS / DETERMINISTIC_ROUTING vs AUTONOMOUS IMPLEMENTATION on CODE_GENERATION
   const roSessionId = `spb-ro-query-${Date.now()}`;
@@ -270,8 +276,8 @@ test("SPB stagnation recovery directive instructs not to re-read/restart and act
       assertSpbPrompts({
         stagnationResumeInstruction: "Resume. ",
         stagnationDirectives: {
-          planning: "{{targetSummary}}{{resumeInstruction}}",
-          implementation: "{{targetSummary}}{{resumeInstruction}}",
+          planning: "{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
+          implementation: "{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
         },
       }),
     /readOnlyQuery/
@@ -281,9 +287,9 @@ test("SPB stagnation recovery directive instructs not to re-read/restart and act
       assertSpbPrompts({
         stagnationResumeInstruction: "Resume. ",
         stagnationDirectives: {
-          planning: "{{targetsummary}}{{resumeInstruction}}",
-          readOnlyQuery: "{{targetSummary}}{{resumeInstruction}}",
-          implementation: "{{targetSummary}}{{resumeInstruction}}",
+          planning: "{{targetsummary}}{{resumeInstruction}}{{latestRequestSummary}}",
+          readOnlyQuery: "{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
+          implementation: "{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
         },
       }),
     /targetsummary|targetSummary/
@@ -293,12 +299,24 @@ test("SPB stagnation recovery directive instructs not to re-read/restart and act
       assertSpbPrompts({
         stagnationResumeInstruction: "Resume.",
         stagnationDirectives: {
-          planning: "{{targetSummary}}{{resumeInstruction}}",
-          readOnlyQuery: "{{targetSummary}}{{resumeInstruction}}",
-          implementation: "{{targetSummary}}{{resumeInstruction}}",
+          planning: "{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
+          readOnlyQuery: "{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
+          implementation: "{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
         },
       }),
     /stagnationResumeInstruction/
+  );
+  assert.throws(
+    () =>
+      assertSpbPrompts({
+        stagnationResumeInstruction: "Resume. ",
+        stagnationDirectives: {
+          planning: "{{targetSummary}}{{resumeInstruction}}",
+          readOnlyQuery: "{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
+          implementation: "{{targetSummary}}{{resumeInstruction}}{{latestRequestSummary}}",
+        },
+      }),
+    /latestRequestSummary/
   );
 
   const outbound = JSON.stringify(decision.enhancedMessages ?? []);
@@ -344,5 +362,139 @@ test("SPB stagnation recovery directive instructs not to re-read/restart and act
   assert.ok(
     planOutbound.includes(EXPECTED_RESUME_INSTRUCTION),
     "Planning-phase stagnation directive must also include the shared resume instruction"
+  );
+});
+
+test("extractLatestHumanRequestText skips tool_result-only turns and preserves $& / $$ verbatim", () => {
+  const result = extractLatestHumanRequestText([
+    { role: "user", content: "Explain X" },
+    {
+      role: "assistant",
+      content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "a.ts" } }],
+    },
+    {
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: "t1", content: "TOOL_RESULT_SECRET" }],
+    },
+  ]);
+  assert.equal(result, "Explain X");
+  assert.ok(!result.includes("TOOL_RESULT_SECRET"));
+
+  const withDollars = extractLatestHumanRequestText([
+    { role: "user", content: "Check $& and $$ in regex" },
+    {
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: "t2", content: "other tool output" }],
+    },
+  ]);
+  assert.equal(withDollars, "Check $& and $$ in regex");
+});
+
+test("SPB stagnation directive on tool_result-only turn anchors to earlier human request", async () => {
+  const sessionId = `spb-tool-result-anchor-${Date.now()}`;
+  saveCheckpoint({
+    sessionId,
+    promptAnchorHash: "anchor-tr",
+    taskPhase: "CODE_GENERATION",
+    modelTier: "tier_2_resilient",
+    statePayload: JSON.stringify({}),
+    consecutiveReads: 5,
+    stagnationRecovered: 0,
+    createdAt: Date.now(),
+  });
+
+  const decision = await processSmartProxyRouting({
+    sessionId,
+    messages: [
+      { role: "user", content: "Update auth middleware" },
+      {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "auth.ts" } }],
+      },
+      {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "t1", content: "RAW_TOOL_RESULT_PAYLOAD" }],
+      } as unknown as { role: string; content: string },
+    ],
+    spbProfile: "default",
+  });
+
+  const outbound = JSON.stringify(decision.enhancedMessages ?? []);
+  assert.ok(
+    outbound.includes('Latest user request: \\"Update auth middleware\\".'),
+    `Expected Latest user request anchor in outbound directive, got: ${outbound}`
+  );
+  assert.ok(
+    !outbound.includes('Latest user request: \\"RAW_TOOL_RESULT_PAYLOAD\\"'),
+    "tool_result text must not be used as Latest user request"
+  );
+});
+
+test("SPB stagnation directive excludes prior targetFiles on new request but keeps them on continuation", async () => {
+  const newReqSessionId = `spb-new-req-targets-${Date.now()}`;
+  saveCheckpoint({
+    sessionId: newReqSessionId,
+    promptAnchorHash: "anchor-old-1",
+    taskPhase: "CODE_GENERATION",
+    modelTier: "tier_2_resilient",
+    guidanceContract: {
+      supervisorTier: "tier_2_resilient",
+      taskSpecification: "Old task",
+      constraints: [],
+      instructions: ["Old task"],
+      targetFiles: ["old/a.ts"],
+      verificationCriteria: [],
+      createdAt: Date.now(),
+    },
+    statePayload: JSON.stringify({}),
+    consecutiveReads: 5,
+    stagnationRecovered: 0,
+    createdAt: Date.now(),
+  });
+
+  const newReqDecision = await processSmartProxyRouting({
+    sessionId: newReqSessionId,
+    messages: [{ role: "user", content: "Edit src/new.ts to fix the bug" }],
+    spbProfile: "default",
+  });
+  const newReqTargetFiles = newReqDecision.tierAssignment?.guidanceContract?.targetFiles ?? [];
+  assert.ok(
+    newReqTargetFiles.includes("src/new.ts"),
+    `New human request must include src/new.ts, got: ${JSON.stringify(newReqTargetFiles)}`
+  );
+  assert.ok(
+    !newReqTargetFiles.includes("old/a.ts"),
+    `New human request must not include stale prior target file old/a.ts, got: ${JSON.stringify(newReqTargetFiles)}`
+  );
+
+  const contSessionId = `spb-cont-targets-${Date.now()}`;
+  saveCheckpoint({
+    sessionId: contSessionId,
+    promptAnchorHash: "anchor-old-2",
+    taskPhase: "CODE_GENERATION",
+    modelTier: "tier_2_resilient",
+    guidanceContract: {
+      supervisorTier: "tier_2_resilient",
+      taskSpecification: "Old task",
+      constraints: [],
+      instructions: ["Old task"],
+      targetFiles: ["old/a.ts"],
+      verificationCriteria: [],
+      createdAt: Date.now(),
+    },
+    statePayload: JSON.stringify({}),
+    consecutiveReads: 5,
+    stagnationRecovered: 0,
+    createdAt: Date.now(),
+  });
+
+  const contDecision = await processSmartProxyRouting({
+    sessionId: contSessionId,
+    messages: [{ role: "user", content: "continue" }],
+    spbProfile: "default",
+  });
+  assert.ok(
+    contDecision.tierAssignment?.guidanceContract?.targetFiles?.includes("old/a.ts"),
+    `Continuation message must include prior target file old/a.ts, got: ${JSON.stringify(contDecision.tierAssignment?.guidanceContract?.targetFiles)}`
   );
 });

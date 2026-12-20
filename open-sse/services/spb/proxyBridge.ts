@@ -13,6 +13,7 @@ import {
   IntentProfile,
   cleanUserInstruction,
   GuidanceContract,
+  type TaskPhase,
 } from "./intentAnalyzer.ts";
 import {
   selectModelTier,
@@ -114,13 +115,21 @@ export function assertSpbPrompts(config: unknown): void {
     if (typeof val !== "string" || val.length === 0) {
       throw new Error(`spbPrompts.stagnationDirectives.${key} must be a non-empty string`);
     }
-    if (!val.includes("{{targetSummary}}") || !val.includes("{{resumeInstruction}}")) {
+    if (
+      !val.includes("{{targetSummary}}") ||
+      !val.includes("{{resumeInstruction}}") ||
+      !val.includes("{{latestRequestSummary}}")
+    ) {
       throw new Error(
-        `spbPrompts.stagnationDirectives.${key} must contain {{targetSummary}} and {{resumeInstruction}}`
+        `spbPrompts.stagnationDirectives.${key} must contain {{targetSummary}}, {{resumeInstruction}}, and {{latestRequestSummary}}`
       );
     }
     for (const m of val.matchAll(/\{\{([^}]+)\}\}/g)) {
-      if (m[1] !== "targetSummary" && m[1] !== "resumeInstruction") {
+      if (
+        m[1] !== "targetSummary" &&
+        m[1] !== "resumeInstruction" &&
+        m[1] !== "latestRequestSummary"
+      ) {
         throw new Error(
           `spbPrompts.stagnationDirectives.${key} has unknown placeholder {{${m[1]}}}`
         );
@@ -133,10 +142,86 @@ assertSpbPrompts(spbPrompts);
 
 const STAGNATION_RESUME_INSTRUCTION = spbPrompts.stagnationResumeInstruction;
 
-export function formatSpbDirective(template: string, targetSummary: string): string {
-  return template.replace(/\{\{(targetSummary|resumeInstruction)\}\}/g, (_m, key) =>
-    key === "targetSummary" ? targetSummary : STAGNATION_RESUME_INSTRUCTION
+export function formatSpbDirective(
+  template: string,
+  targetSummary: string,
+  latestRequestSummary = ""
+): string {
+  return template.replace(
+    /\{\{(targetSummary|resumeInstruction|latestRequestSummary)\}\}/g,
+    (_m, key) => {
+      if (key === "targetSummary") return targetSummary;
+      if (key === "latestRequestSummary") return latestRequestSummary;
+      return STAGNATION_RESUME_INSTRUCTION;
+    }
   );
+}
+
+const SPB_INJECTED_PREFIXES = [
+  "[Auto-Recovery Directive",
+  "[SPB-IR",
+  "[Role Directive:",
+  "<system-reminder",
+];
+
+function isSpbInjectedText(text: string): boolean {
+  const trimmed = text.trimStart();
+  return SPB_INJECTED_PREFIXES.some((prefix) => trimmed.startsWith(prefix));
+}
+
+export function extractLatestHumanRequestText(
+  messages: Array<{ role?: string; content?: unknown }>
+): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg?.role !== "user") continue;
+    const c = msg.content;
+    if (typeof c === "string") {
+      if (c.trim() && !isSpbInjectedText(c)) {
+        return c;
+      }
+      continue;
+    }
+    if (Array.isArray(c)) {
+      const textParts = (c as unknown[])
+        .filter(
+          (p): p is { type: string; text: string } =>
+            typeof p === "object" &&
+            p !== null &&
+            "type" in p &&
+            (p as { type: unknown }).type === "text" &&
+            "text" in p &&
+            typeof (p as { text: unknown }).text === "string"
+        )
+        .map((p) => p.text)
+        .filter((t) => t.trim().length > 0 && !isSpbInjectedText(t));
+      if (textParts.length > 0) {
+        return textParts.join("\n");
+      }
+    }
+  }
+  return "";
+}
+
+function selectStagnationDirectiveKey(
+  phase: TaskPhase
+): "planning" | "readOnlyQuery" | "implementation" {
+  switch (phase) {
+    case "ARCHITECTURAL_PLANNING":
+      return "planning";
+    case "INSPECTION_SYNTHESIS":
+    case "DETERMINISTIC_ROUTING":
+      return "readOnlyQuery";
+    case "CODE_GENERATION":
+    case "FAST_REFACTOR":
+    case "TESTING_AND_VERIFICATION":
+    case "IMAGE_GENERATION":
+      return "implementation";
+    default: {
+      const _exhaustive: never = phase;
+      return _exhaustive;
+    }
+  }
 }
 
 export interface SpbRoutingContext {
@@ -948,8 +1033,9 @@ export async function processSmartProxyRouting(
         new Set([...priorInstructions, rootTaskSpecification, cleanInstruction].filter(Boolean))
       );
       const anchors = extractContextAnchors(messages);
-      const priorTargetFiles =
-        (existingCheckpoint?.guidanceContract as GuidanceContract | undefined)?.targetFiles || [];
+      const priorTargetFiles = isContinuationResume
+        ? (existingCheckpoint?.guidanceContract as GuidanceContract | undefined)?.targetFiles || []
+        : [];
       const combinedTargetFiles = Array.from(
         new Set([...priorTargetFiles, ...anchors.referencedFiles].filter(Boolean))
       );
@@ -989,13 +1075,21 @@ export async function processSmartProxyRouting(
         combinedTargetFiles.length > 0
           ? `Target files: ${combinedTargetFiles.slice(0, 3).join(", ")}. `
           : "";
-      const isReadOnlyQueryPhase =
-        intent.taskPhase === "INSPECTION_SYNTHESIS" || intent.taskPhase === "DETERMINISTIC_ROUTING";
-      const stagnationRecoveryDirective = isPlanningPhase
-        ? formatSpbDirective(spbPrompts.stagnationDirectives.planning, targetSummary)
-        : isReadOnlyQueryPhase
-          ? formatSpbDirective(spbPrompts.stagnationDirectives.readOnlyQuery, targetSummary)
-          : formatSpbDirective(spbPrompts.stagnationDirectives.implementation, targetSummary);
+      const collapsedLatest = extractLatestHumanRequestText(messages)
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 400);
+      const latestRequestSummary = collapsedLatest
+        ? `Latest user request: "${collapsedLatest}". `
+        : "";
+      const directiveKey = isPlanningPhase
+        ? "planning"
+        : selectStagnationDirectiveKey(intent.taskPhase);
+      const stagnationRecoveryDirective = formatSpbDirective(
+        spbPrompts.stagnationDirectives[directiveKey],
+        targetSummary,
+        latestRequestSummary
+      );
       autoRecoveryDirective = autoRecoveryDirective
         ? `${autoRecoveryDirective}\n\n${stagnationRecoveryDirective}`
         : stagnationRecoveryDirective;
