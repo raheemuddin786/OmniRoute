@@ -8,7 +8,7 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omniroute-spb-stagnation-"
 process.env.DATA_DIR = tmpDir;
 process.env.OMNIROUTE_DATA_DIR = tmpDir;
 
-const { processSmartProxyRouting, formatSpbDirective } =
+const { processSmartProxyRouting, formatSpbDirective, assertSpbPrompts } =
   await import("../../open-sse/services/spb/proxyBridge.ts");
 const { validateTier3Execution } = await import("../../open-sse/services/spb/tieredRegistry.ts");
 const { saveCheckpoint } = await import("../../src/lib/db/spbState.ts");
@@ -262,6 +262,43 @@ test("SPB stagnation recovery directive instructs not to re-read/restart and act
   assert.ok(
     roOutbound.includes("[Auto-Recovery Directive: DIRECT ANSWER]") ||
       roOutbound.includes("AUTONOMOUS IMPLEMENTATION")
+  );
+
+  // assertSpbPrompts validation checks
+  assert.throws(
+    () =>
+      assertSpbPrompts({
+        stagnationResumeInstruction: "Resume. ",
+        stagnationDirectives: {
+          planning: "{{targetSummary}}{{resumeInstruction}}",
+          implementation: "{{targetSummary}}{{resumeInstruction}}",
+        },
+      }),
+    /readOnlyQuery/
+  );
+  assert.throws(
+    () =>
+      assertSpbPrompts({
+        stagnationResumeInstruction: "Resume. ",
+        stagnationDirectives: {
+          planning: "{{targetsummary}}{{resumeInstruction}}",
+          readOnlyQuery: "{{targetSummary}}{{resumeInstruction}}",
+          implementation: "{{targetSummary}}{{resumeInstruction}}",
+        },
+      }),
+    /targetsummary|targetSummary/
+  );
+  assert.throws(
+    () =>
+      assertSpbPrompts({
+        stagnationResumeInstruction: "Resume.",
+        stagnationDirectives: {
+          planning: "{{targetSummary}}{{resumeInstruction}}",
+          readOnlyQuery: "{{targetSummary}}{{resumeInstruction}}",
+          implementation: "{{targetSummary}}{{resumeInstruction}}",
+        },
+      }),
+    /stagnationResumeInstruction/
   );
 
   const outbound = JSON.stringify(decision.enhancedMessages ?? []);

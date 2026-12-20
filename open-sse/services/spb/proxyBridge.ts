@@ -91,6 +91,46 @@ export {
 
 import spbPrompts from "../../config/spbPrompts.json" with { type: "json" };
 
+export function assertSpbPrompts(config: unknown): void {
+  if (!config || typeof config !== "object") {
+    throw new Error("spbPrompts config must be an object");
+  }
+  const c = config as Record<string, unknown>;
+  if (
+    typeof c.stagnationResumeInstruction !== "string" ||
+    c.stagnationResumeInstruction.length === 0 ||
+    !c.stagnationResumeInstruction.endsWith(" ")
+  ) {
+    throw new Error(
+      "spbPrompts.stagnationResumeInstruction must be a non-empty string ending with a space"
+    );
+  }
+  const directives = c.stagnationDirectives as Record<string, unknown> | undefined;
+  if (!directives || typeof directives !== "object") {
+    throw new Error("spbPrompts.stagnationDirectives must be an object");
+  }
+  for (const key of ["planning", "readOnlyQuery", "implementation"] as const) {
+    const val = directives[key];
+    if (typeof val !== "string" || val.length === 0) {
+      throw new Error(`spbPrompts.stagnationDirectives.${key} must be a non-empty string`);
+    }
+    if (!val.includes("{{targetSummary}}") || !val.includes("{{resumeInstruction}}")) {
+      throw new Error(
+        `spbPrompts.stagnationDirectives.${key} must contain {{targetSummary}} and {{resumeInstruction}}`
+      );
+    }
+    for (const m of val.matchAll(/\{\{([^}]+)\}\}/g)) {
+      if (m[1] !== "targetSummary" && m[1] !== "resumeInstruction") {
+        throw new Error(
+          `spbPrompts.stagnationDirectives.${key} has unknown placeholder {{${m[1]}}}`
+        );
+      }
+    }
+  }
+}
+
+assertSpbPrompts(spbPrompts);
+
 const STAGNATION_RESUME_INSTRUCTION = spbPrompts.stagnationResumeInstruction;
 
 export function formatSpbDirective(template: string, targetSummary: string): string {
