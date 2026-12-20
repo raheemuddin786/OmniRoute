@@ -1764,7 +1764,7 @@ async function handleChatImplementation(
           "SPB",
           `SPB-IR tier_1_apex blocked: no apex candidate available (apexFallbackPolicy=block)`
         );
-        return NextResponse.json(apexBlockedError.body, { status: apexBlockedError.status });
+        return errorResponse(apexBlockedError.status, apexBlockedError.body.error.message);
       }
 
       if (!selectedTarget && tierMode === "user") {
@@ -1772,14 +1772,9 @@ async function handleChatImplementation(
           "SPB",
           `SPB-IR ${activeTier}: no eligible provider available in user-configured tierModels`
         );
-        return NextResponse.json(
-          {
-            error: {
-              message: `No eligible provider available for ${activeTier} (tierMode=user)`,
-              type: "server_error",
-            },
-          },
-          { status: 503 }
+        return errorResponse(
+          503,
+          `No eligible provider available for ${activeTier} (tierMode=user)`
         );
       }
 
