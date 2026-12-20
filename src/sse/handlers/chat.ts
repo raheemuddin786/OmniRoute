@@ -9,6 +9,7 @@ import { hasQoderCallerTools } from "@omniroute/open-sse/services/qoderCapabilit
 import { resolveEffectiveReasoningEffort } from "@omniroute/open-sse/services/learnedReasoningEffortCaps";
 import "@/sse/services/spbEligibilitySource";
 import { isProviderEligibleForSpb } from "@omniroute/open-sse/services/spbFreeTierAutoConfig";
+import { getTargetProvider } from "@omniroute/open-sse/services/combo/comboPredicates";
 import { getRequestedModelEndpointMismatch } from "@/lib/providerModels/modelEndpointGuard";
 import { randomUUID } from "crypto";
 import { resolveChatRequestBody } from "./requestBody";
@@ -1647,17 +1648,18 @@ async function handleChatImplementation(
     // Helper to check if a model target is available via existing preflight without duplicating logic
     const checkCandidateAvailable = async (candidateModelStr: string): Promise<boolean> => {
       try {
-        const { provider, resolvedModel } = getTargetProvider(candidateModelStr);
+        const { provider, model: resolvedModel } = await getModelInfo(candidateModelStr);
         if (!provider || !isProviderEligibleForSpb(provider)) {
           return false;
         }
+        const spbRestrictions = resolveConnectionRestrictions(apiKeyInfo, null, false);
         const creds = await getProviderCredentialsWithQuotaPreflight(
           provider,
           null,
-          allowedConnections,
+          spbRestrictions.allowedConnections,
           resolvedModel,
           {
-            connectionRestrictionSources: restrictions.sources,
+            connectionRestrictionSources: spbRestrictions.sources,
             requireToolCalling: hasQoderCallerTools(body),
             preferredConnectionIds: apiKeyInfo?.preferredConnections ?? null,
           }
@@ -2235,7 +2237,7 @@ async function handleChatImplementation(
             typeof m === "string" && m.trim() && m !== resolvedModelStr && m !== combo.name
         );
         const uniqueCandidates = Array.from(new Set(candidateTierModels)).filter((m: string) => {
-          const { provider } = getTargetProvider(m);
+          const provider = getTargetProvider(m);
           return Boolean(provider) && isProviderEligibleForSpb(provider);
         });
 
@@ -2544,7 +2546,7 @@ async function handleChatImplementation(
       }
 
       const candidates = rawCandidates.filter((m: string) => {
-        const { provider } = getTargetProvider(m);
+        const provider = getTargetProvider(m);
         return Boolean(provider) && isProviderEligibleForSpb(provider);
       });
       for (const altModel of candidates) {
