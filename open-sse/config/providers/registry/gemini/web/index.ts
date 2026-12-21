@@ -59,5 +59,17 @@ export const gemini_webProvider: RegistryEntry = {
       toolCalling: false,
       supportsReasoning: false,
     },
+    {
+      id: "gemini-4-helium",
+      name: "Gemini 4 Helium",
+      toolCalling: false,
+      supportsReasoning: false,
+    },
+    {
+      id: "gemini-4-neon",
+      name: "Gemini 4 Neon",
+      toolCalling: false,
+      supportsReasoning: false,
+    },
   ],
 };

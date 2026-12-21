@@ -93,6 +93,24 @@ export const GEMINI_WEB_MODEL_MODES: Readonly<Record<string, GeminiWebModeDescri
       '[data-test-id="bard-mode-menu-button"] .mode-title, [data-test-id="bard-mode-menu-button"]',
     expectedIndicatorPattern: /flash.*\blite\b/i,
   },
+  "gemini-4-helium": {
+    id: "gemini-4-helium",
+    isDefault: false,
+    toggleSelector:
+      '[data-test-id="bard-mode-menu-button"], button[aria-haspopup="menu"][aria-label*="model" i]',
+    activeIndicatorSelector:
+      '[data-test-id="bard-mode-menu-button"] .mode-title, [data-test-id="bard-mode-menu-button"]',
+    expectedIndicatorPattern: /\bhelium\b/i,
+  },
+  "gemini-4-neon": {
+    id: "gemini-4-neon",
+    isDefault: false,
+    toggleSelector:
+      '[data-test-id="bard-mode-menu-button"], button[aria-haspopup="menu"][aria-label*="model" i]',
+    activeIndicatorSelector:
+      '[data-test-id="bard-mode-menu-button"] .mode-title, [data-test-id="bard-mode-menu-button"]',
+    expectedIndicatorPattern: /\bneon\b/i,
+  },
 };
 
 /** The Extended Thinking control (#13381 follow-up, 2026-09-11) — account-dependent, not a model. */
