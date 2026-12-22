@@ -1828,7 +1828,9 @@ export function isDailyQuotaExhausted(errorText: string): boolean {
     lower.includes("today's quota") ||
     lower.includes("daily quota") ||
     lower.includes("try again tomorrow") ||
-    lower.includes("tpd rate limit")
+    lower.includes("tpd rate limit") ||
+    lower.includes("tokensperday") ||
+    lower.includes("tokens per day")
   );
 }
 

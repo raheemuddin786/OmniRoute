@@ -186,11 +186,7 @@ function zonedLocalToUtcFirstOccurrence(
     }
     // Once the local date has moved before the requested date, no earlier
     // occurrence of this wall time can remain in the same fold.
-    if (
-      parts.year !== year ||
-      parts.month !== month ||
-      parts.day !== day
-    ) {
+    if (parts.year !== year || parts.month !== month || parts.day !== day) {
       break;
     }
   }
@@ -240,16 +236,22 @@ export function calendarWeekWindowMs(
 }
 
 export function parseTpdLimitFromText(text: string): number | null {
-  const m = /limit:\s*(\d+)/i.exec(text);
+  const m =
+    /limit:\s*(\d+)/i.exec(text) ??
+    /tokens\s*per\s*day\s*\((\d+)\)/i.exec(text) ??
+    /tokensPerDay\s*\((\d+)\)/i.exec(text);
   if (!m) return null;
   const n = Number(m[1]);
   return Number.isFinite(n) ? n : null;
 }
 
 export function isTpdRateLimit(errorText: string | null | undefined): boolean {
-  return String(errorText || "")
-    .toLowerCase()
-    .includes("tpd rate limit");
+  const lower = String(errorText || "").toLowerCase();
+  return (
+    lower.includes("tpd rate limit") ||
+    lower.includes("tokensperday") ||
+    lower.includes("tokens per day")
+  );
 }
 
 export type TpdCooldownOptions = {

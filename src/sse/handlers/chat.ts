@@ -4177,7 +4177,8 @@ async function handleSingleModelChat(
               persistUnavailableState: !(
                 isCombo &&
                 result.status === 429 &&
-                (failureKind === "rate_limit" || failureKind === "transient")
+                (failureKind === "rate_limit" || failureKind === "transient") &&
+                !isDailyQuotaExhausted(errorStr)
               ),
               isCombo,
               headers: result.response.headers,
