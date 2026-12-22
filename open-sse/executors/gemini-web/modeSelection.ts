@@ -186,6 +186,22 @@ export async function selectGeminiUiMode(
 
   await toggle.click();
 
+  const menuPage = page as GeminiAutomationPage & {
+    $$?: (selector: string) => Promise<GeminiAutomationElement[]>;
+  };
+  if (typeof menuPage.$$ === "function") {
+    const items = await menuPage
+      .$$('[role="menuitem"], [role="option"], .bard-mode-list-button')
+      .catch(() => [] as GeminiAutomationElement[]);
+    for (const item of items) {
+      const itemText = await readIndicatorText(item);
+      if (itemText && expectedIndicatorPattern.test(itemText)) {
+        await item.click();
+        break;
+      }
+    }
+  }
+
   const indicator = await page
     .waitForSelector(activeIndicatorSelector, { timeout: timeoutMs })
     .catch(() => null);

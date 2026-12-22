@@ -700,14 +700,13 @@ export class ClaudeWebExecutor extends BaseExecutor {
         );
       }
 
+      const explicitMinimal =
+        credentials?.providerSpecificData && typeof credentials.providerSpecificData === "object"
+          ? (credentials.providerSpecificData as Record<string, unknown>).minimalResponse
+          : undefined;
+      const envMinimal = process.env.OMNIROUTE_CLAUDE_WEB_MINIMAL_RESPONSE;
       const minimalResponse =
-        Boolean(
-          credentials?.providerSpecificData &&
-          typeof credentials.providerSpecificData === "object" &&
-          (credentials.providerSpecificData as Record<string, unknown>).minimalResponse === true
-        ) ||
-        process.env.OMNIROUTE_CLAUDE_WEB_MINIMAL_RESPONSE === "1" ||
-        process.env.OMNIROUTE_CLAUDE_WEB_MINIMAL_RESPONSE === "true";
+        explicitMinimal === false || envMinimal === "0" || envMinimal === "false" ? false : true;
 
       // Create the response; for streaming, wrap the body so the semaphore releases
       // only after the stream is fully consumed/cancelled/errored.
