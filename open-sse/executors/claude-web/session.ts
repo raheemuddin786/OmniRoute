@@ -27,7 +27,16 @@ type CachedClaudeWebConversation = {
   expiresAt: number;
 };
 
-const conversationCache = new Map<string, CachedClaudeWebConversation>();
+const GLOBAL_CONVERSATION_CACHE_KEY = "__omnirouteClaudeWebConversationCache";
+const _globalConversationStore = globalThis as typeof globalThis & {
+  [GLOBAL_CONVERSATION_CACHE_KEY]?: Map<string, CachedClaudeWebConversation>;
+};
+const conversationCache: Map<string, CachedClaudeWebConversation> =
+  _globalConversationStore[GLOBAL_CONVERSATION_CACHE_KEY] ??
+  (_globalConversationStore[GLOBAL_CONVERSATION_CACHE_KEY] = new Map<
+    string,
+    CachedClaudeWebConversation
+  >());
 let testNow: number | null = null;
 
 function isValidTimezone(value: string): boolean {
@@ -97,12 +106,47 @@ function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
+function formatToolCallsText(toolCalls: unknown): string {
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0) return "";
+  return toolCalls
+    .map((tc) => {
+      if (!tc || typeof tc !== "object" || Array.isArray(tc)) return "";
+      const record = tc as Record<string, unknown>;
+      const fn =
+        record.function && typeof record.function === "object" && !Array.isArray(record.function)
+          ? (record.function as Record<string, unknown>)
+          : undefined;
+      const name =
+        (typeof fn?.name === "string" && fn.name) ||
+        (typeof record.name === "string" && record.name) ||
+        "tool";
+      const args =
+        fn?.arguments !== undefined
+          ? typeof fn.arguments === "string"
+            ? fn.arguments
+            : JSON.stringify(fn.arguments)
+          : "{}";
+      return `[tool_call: ${name}(${args})]`;
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
 function normalizeContent(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) {
     if (content && typeof content === "object") {
       const record = content as Record<string, unknown>;
       if (typeof record.text === "string") return record.text;
+      if (record.type === "tool_use") {
+        const name = typeof record.name === "string" ? record.name : "tool";
+        const input = record.input !== undefined ? JSON.stringify(record.input) : "{}";
+        return `[tool_use: ${name}(${input})]`;
+      }
+      if (record.type === "tool_result") {
+        const inner = normalizeContent(record.content);
+        return inner ? `[tool_result: ${inner}]` : "";
+      }
       if ("content" in record) return normalizeContent(record.content);
     }
     return "";
@@ -114,6 +158,15 @@ function normalizeContent(content: unknown): string {
       if (!part || typeof part !== "object" || Array.isArray(part)) return "";
       const record = part as Record<string, unknown>;
       if (typeof record.text === "string") return record.text;
+      if (record.type === "tool_use") {
+        const name = typeof record.name === "string" ? record.name : "tool";
+        const input = record.input !== undefined ? JSON.stringify(record.input) : "{}";
+        return `[tool_use: ${name}(${input})]`;
+      }
+      if (record.type === "tool_result") {
+        const inner = normalizeContent(record.content);
+        return inner ? `[tool_result: ${inner}]` : "";
+      }
       if ("content" in record) return normalizeContent(record.content);
       return "";
     })
@@ -128,9 +181,12 @@ function normalizeMessages(body: Record<string, unknown>): NormalizedMessage[] {
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
     const message = candidate as Record<string, unknown>;
     if (typeof message.role !== "string" || !message.role.trim()) continue;
+    const contentText = normalizeContent(message.content);
+    const toolCallsText = formatToolCallsText(message.tool_calls);
+    const combined = [contentText, toolCallsText].filter((s) => s.trim().length > 0).join("\n");
     normalized.push({
       role: message.role.trim().toLowerCase(),
-      content: normalizeContent(message.content),
+      content: combined,
     });
   }
   return normalized;

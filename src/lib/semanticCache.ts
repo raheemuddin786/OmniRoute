@@ -634,8 +634,51 @@ export function getCacheStats() {
  * Requires explicit numeric `temperature: 0` — omitted temperature is NOT cached
  * because the provider default may be non-deterministic (e.g. random/creative tasks).
  */
+function hasToolCallingTurn(body: Record<string, unknown>): boolean {
+  if (Array.isArray(body.tools) && body.tools.length > 0) return true;
+  if (body.tool_choice !== undefined && body.tool_choice !== "none") return true;
+  if (Array.isArray(body.functions) && body.functions.length > 0) return true;
+  if (body.function_call !== undefined && body.function_call !== "none") return true;
+  const msgs = Array.isArray(body.messages)
+    ? body.messages
+    : Array.isArray(body.input)
+      ? body.input
+      : [];
+  for (const m of msgs) {
+    if (typeof m !== "object" || m === null) continue;
+    const msg = m as Record<string, unknown>;
+    if (
+      msg.role === "tool" ||
+      msg.role === "function" ||
+      msg.function_call !== undefined ||
+      msg.type === "function_call" ||
+      msg.type === "function_call_output" ||
+      (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0)
+    ) {
+      return true;
+    }
+    if (Array.isArray(msg.content)) {
+      for (const block of msg.content) {
+        if (typeof block === "object" && block !== null) {
+          const t = (block as Record<string, unknown>).type;
+          if (
+            t === "tool_use" ||
+            t === "tool_result" ||
+            t === "function_call" ||
+            t === "function_call_output"
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
 export function isCacheableForRead(body, headers) {
   if (isCacheBypassedByHeaders(headers)) return false;
+  if (hasToolCallingTurn(body)) return false;
   if (typeof body.temperature !== "number" || body.temperature !== 0) return false;
   // A Responses conversation grows upstream with every turn: the same body and conversation id
   // can need a different answer later, so a cached reply is never current for it.
@@ -676,6 +719,7 @@ export function signatureScopeOf(headers): SignatureScope {
  */
 export function isCacheableForWrite(body, headers) {
   if (isCacheBypassedByHeaders(headers, true)) return false;
+  if (hasToolCallingTurn(body)) return false;
   if (body.temperature !== 0) return false;
   // Same rule as the read side: a conversation grows upstream, so a stored reply is never current.
   if (body.conversation !== undefined && body.conversation !== null) return false;
