@@ -33,29 +33,57 @@ interface ClaudeWebThreadState {
   conversationId: string;
   syncedTurnCount: number;
   prefixHash: string;
+  systemHash: string;
   expiresAt: number;
 }
 const CLAUDE_WEB_THREAD_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const CLAUDE_WEB_THREAD_MAX_ENTRIES = 500;
-const claudeWebThreadMap = new Map<string, ClaudeWebThreadState>();
+const GLOBAL_THREAD_MAP_KEY = "__omnirouteClaudeWebThreadMap";
+const _globalThreadStore = globalThis as typeof globalThis & {
+  [GLOBAL_THREAD_MAP_KEY]?: Map<string, ClaudeWebThreadState>;
+};
+const claudeWebThreadMap: Map<string, ClaudeWebThreadState> =
+  _globalThreadStore[GLOBAL_THREAD_MAP_KEY] ??
+  (_globalThreadStore[GLOBAL_THREAD_MAP_KEY] = new Map<string, ClaudeWebThreadState>());
 
 function pruneAndSetThreadState(key: string, state: ClaudeWebThreadState): void {
   const now = Date.now();
   for (const [k, v] of claudeWebThreadMap.entries()) {
     if (v.expiresAt <= now) claudeWebThreadMap.delete(k);
   }
-  if (!claudeWebThreadMap.has(key) && claudeWebThreadMap.size >= CLAUDE_WEB_THREAD_MAX_ENTRIES) {
+  if (claudeWebThreadMap.has(key)) {
+    claudeWebThreadMap.delete(key);
+  } else if (claudeWebThreadMap.size >= CLAUDE_WEB_THREAD_MAX_ENTRIES) {
     const oldestKey = claudeWebThreadMap.keys().next().value;
     if (oldestKey !== undefined) claudeWebThreadMap.delete(oldestKey);
   }
   claudeWebThreadMap.set(key, state);
 }
 
+function extractSystemText(systemPrompt: unknown): string {
+  if (typeof systemPrompt === "string") return systemPrompt;
+  if (Array.isArray(systemPrompt)) {
+    return systemPrompt.map(extractBlockText).filter(Boolean).join("\n");
+  }
+  return "";
+}
+
+function extractMessageNormalizedText(msg: Record<string, unknown>): string {
+  const contentText =
+    typeof msg.content === "string"
+      ? msg.content
+      : Array.isArray(msg.content)
+        ? msg.content.map(extractBlockText).filter(Boolean).join("\n")
+        : "";
+  const toolCallsText = formatToolCallsText(msg.tool_calls);
+  return [contentText, toolCallsText].filter((s) => s.trim().length > 0).join("\n");
+}
+
 function hashMessagesPrefix(messages: unknown[], count: number): string {
   const slice = messages.slice(0, count).map((m) => {
     if (typeof m !== "object" || m === null) return "";
     const msg = m as Record<string, unknown>;
-    return `${String(msg.role || "")}:${typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content ?? "")}`;
+    return `${String(msg.role || "")}:${extractMessageNormalizedText(msg)}`;
   });
   return createHash("sha256").update(slice.join("\n")).digest("hex").slice(0, 16);
 }
@@ -352,14 +380,70 @@ function extractBlockText(b: unknown): string {
   if (typeof b !== "object" || b === null) return "";
   const block = b as Record<string, unknown>;
   if ("text" in block && typeof block.text === "string") return block.text;
+  if (block.type === "tool_use") {
+    const name = typeof block.name === "string" ? block.name : "tool";
+    const input = block.input !== undefined ? JSON.stringify(block.input) : "{}";
+    return `[tool_use: ${name}(${input})]`;
+  }
   if (block.type === "tool_result") {
-    if (typeof block.content === "string") return block.content;
-    if (Array.isArray(block.content)) {
-      return block.content.map(extractBlockText).filter(Boolean).join("\n");
-    }
-    if (block.content !== undefined) return JSON.stringify(block.content);
+    const inner =
+      typeof block.content === "string"
+        ? block.content
+        : Array.isArray(block.content)
+          ? block.content.map(extractBlockText).filter(Boolean).join("\n")
+          : block.content !== undefined
+            ? JSON.stringify(block.content)
+            : "";
+    return inner ? `[tool_result: ${inner}]` : "";
   }
   return "";
+}
+
+function formatToolCallsText(toolCalls: unknown): string {
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0) return "";
+  return toolCalls
+    .map((tc) => {
+      if (typeof tc !== "object" || tc === null) return "";
+      const fn = (tc as Record<string, unknown>).function as Record<string, unknown> | undefined;
+      const name =
+        (fn?.name as string) || ((tc as Record<string, unknown>).name as string) || "tool";
+      const args =
+        fn?.arguments !== undefined
+          ? typeof fn.arguments === "string"
+            ? fn.arguments
+            : JSON.stringify(fn.arguments)
+          : "{}";
+      return `[tool_call: ${name}(${args})]`;
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+function hasUserOrToolContent(messages: unknown[]): boolean {
+  for (const msg of messages) {
+    if (typeof msg !== "object" || msg === null) continue;
+    const m = msg as Record<string, unknown>;
+    const role = String(m.role || "");
+    if (role === "user" || role === "tool") {
+      const text =
+        typeof m.content === "string"
+          ? m.content
+          : Array.isArray(m.content)
+            ? m.content.map(extractBlockText).filter(Boolean).join("\n")
+            : String(m.content ?? "");
+      if (text.trim()) return true;
+    }
+    if (Array.isArray(m.tool_calls) && m.tool_calls.length > 0) return true;
+    if (Array.isArray(m.content)) {
+      for (const b of m.content) {
+        if (typeof b === "object" && b !== null) {
+          const t = (b as Record<string, unknown>).type;
+          if ((t === "tool_use" || t === "tool_result") && extractBlockText(b).trim()) return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function formatMessagesForPrompt(
@@ -368,34 +452,46 @@ function formatMessagesForPrompt(
   systemPrompt?: unknown
 ): string {
   const slice = messages.slice(startIndex);
-  const parts: string[] = [];
+  const systemParts: string[] = [];
   if (startIndex === 0 && systemPrompt) {
-    const sysText =
-      typeof systemPrompt === "string"
-        ? systemPrompt
-        : Array.isArray(systemPrompt)
-          ? systemPrompt.map(extractBlockText).filter(Boolean).join("\n")
-          : "";
-    if (sysText.trim()) parts.push(`system: ${sysText}`);
+    const sysText = extractSystemText(systemPrompt);
+    if (sysText.trim()) systemParts.push(sysText.trim());
   }
+
+  const nonSystemEntries: Array<{ role: string; text: string }> = [];
   for (const msg of slice) {
     if (typeof msg !== "object" || msg === null) continue;
     const m = msg as Record<string, unknown>;
     const role = String(m.role || "user");
-    const content =
-      typeof m.content === "string"
-        ? m.content
-        : Array.isArray(m.content)
-          ? m.content.map(extractBlockText).filter(Boolean).join("\n")
-          : String(m.content ?? "");
-    if (!content.trim()) continue;
-    if (slice.length === 1 && role === "user" && parts.length === 0) {
-      parts.push(content);
-    } else {
-      parts.push(`${role}: ${content}`);
+    const combined = extractMessageNormalizedText(m);
+    if (!combined.trim()) continue;
+    if (role === "system" || role === "developer") {
+      if (startIndex === 0) systemParts.push(combined.trim());
+      continue;
     }
+    nonSystemEntries.push({ role, text: combined });
   }
-  return parts.join("\n\n");
+
+  if (nonSystemEntries.length === 0) {
+    return systemParts.join("\n\n");
+  }
+
+  if (nonSystemEntries.length === 1) {
+    const parts: string[] = [];
+    if (systemParts.length > 0) parts.push(systemParts.join("\n\n"));
+    parts.push(nonSystemEntries[0].text);
+    return parts.join("\n\n");
+  }
+
+  const sections: string[] = [];
+  if (systemParts.length > 0) {
+    sections.push(`[System instructions]\n${systemParts.join("\n\n")}`);
+  }
+  const historyLines = nonSystemEntries.slice(0, -1).map((e) => `${e.role}: ${e.text}`);
+  sections.push(`[Conversation so far]\n${historyLines.join("\n\n")}`);
+  const current = nonSystemEntries[nonSystemEntries.length - 1];
+  sections.push(`[Current message]\n${current.role}: ${current.text}`);
+  return sections.join("\n\n");
 }
 
 /**
@@ -797,15 +893,11 @@ export class ClaudeWebExecutor extends BaseExecutor {
       const deviceId = readClaudeWebDeviceId(credentials);
       const rawMessages = Array.isArray(bodyObj.messages) ? bodyObj.messages : [];
 
-      // Validate prompt before any network call
-      if (
-        rawMessages.length === 0 ||
-        !formatMessagesForPrompt(rawMessages, 0, bodyObj.system).trim()
-      ) {
-        const errorResp = new Response(
+      const makeInvalidRequestResponse = (message: string) => ({
+        response: new Response(
           JSON.stringify({
             error: {
-              message: "No user message found in request",
+              message,
               type: "invalid_request_error",
             },
           }),
@@ -814,13 +906,15 @@ export class ClaudeWebExecutor extends BaseExecutor {
             statusText: "Bad Request",
             headers: { "Content-Type": "application/json" },
           }
-        );
-        return {
-          response: errorResp,
-          url: "",
-          headers: {},
-          transformedBody: bodyObj,
-        };
+        ),
+        url: "",
+        headers: {},
+        transformedBody: bodyObj,
+      });
+
+      // Validate user or tool content before any network call
+      if (rawMessages.length === 0 || !hasUserOrToolContent(rawMessages)) {
+        return makeInvalidRequestResponse("No user message found in request");
       }
 
       // Get organization and conversation IDs
@@ -836,15 +930,6 @@ export class ClaudeWebExecutor extends BaseExecutor {
         }
       }
 
-      let lastAssistantIdx = -1;
-      for (let i = rawMessages.length - 1; i >= 0; i--) {
-        const m = rawMessages[i] as Record<string, unknown> | null;
-        if (m && typeof m === "object" && m.role === "assistant") {
-          lastAssistantIdx = i;
-          break;
-        }
-      }
-
       const firstUserMsg = rawMessages.find(
         (m) => typeof m === "object" && m !== null && (m as Record<string, unknown>).role === "user"
       );
@@ -854,29 +939,53 @@ export class ClaudeWebExecutor extends BaseExecutor {
         ((credentials as any)?.connectionId as string | undefined) ||
         "anon";
       const sessionKey = `${orgId || "default"}:${actorId}:${hashMessagesPrefix(
-        [bodyObj.system ?? "", firstUserMsg ?? ""],
-        2
+        [firstUserMsg ?? ""],
+        1
       )}`;
+      const currentSystemHash = createHash("sha256")
+        .update(extractSystemText(bodyObj.system))
+        .digest("hex")
+        .slice(0, 16);
 
       const now = Date.now();
       const existing = claudeWebThreadMap.get(sessionKey);
       let reusedThread = false;
       let startIndex = 0;
 
-      if (conversationId) {
-        reusedThread = lastAssistantIdx >= 0;
-        startIndex = reusedThread ? lastAssistantIdx + 1 : 0;
-      } else if (
-        existing &&
+      const stateMatches =
+        existing !== undefined &&
         existing.expiresAt > now &&
+        existing.systemHash === currentSystemHash &&
         rawMessages.length > existing.syncedTurnCount &&
-        hashMessagesPrefix(rawMessages, existing.syncedTurnCount) === existing.prefixHash
-      ) {
+        hashMessagesPrefix(rawMessages, existing.syncedTurnCount) === existing.prefixHash;
+
+      const computeDeltaStart = (syncedCount: number): number => {
+        const atSynced = rawMessages[syncedCount] as Record<string, unknown> | null | undefined;
+        if (atSynced && typeof atSynced === "object" && atSynced.role === "assistant") {
+          return syncedCount + 1;
+        }
+        return syncedCount;
+      };
+
+      if (conversationId) {
+        if (stateMatches && existing.conversationId === conversationId) {
+          reusedThread = true;
+          startIndex = computeDeltaStart(existing.syncedTurnCount);
+        } else {
+          reusedThread = false;
+          startIndex = 0;
+        }
+      } else if (stateMatches) {
         conversationId = existing.conversationId;
         reusedThread = true;
-        startIndex = lastAssistantIdx >= 0 ? lastAssistantIdx + 1 : existing.syncedTurnCount;
+        startIndex = computeDeltaStart(existing.syncedTurnCount);
       } else {
         conversationId = randomUUID();
+        reusedThread = false;
+        startIndex = 0;
+      }
+
+      if (reusedThread && !formatMessagesForPrompt(rawMessages, startIndex, undefined).trim()) {
         reusedThread = false;
         startIndex = 0;
       }
@@ -885,6 +994,7 @@ export class ClaudeWebExecutor extends BaseExecutor {
         conversationId,
         syncedTurnCount: rawMessages.length,
         prefixHash: hashMessagesPrefix(rawMessages, rawMessages.length),
+        systemHash: currentSystemHash,
         expiresAt: now + CLAUDE_WEB_THREAD_TTL_MS,
       };
 
@@ -893,26 +1003,9 @@ export class ClaudeWebExecutor extends BaseExecutor {
       try {
         claudePayload = transformToClaude(bodyObj, model, startIndex);
       } catch (transformError) {
-        const errorResp = new Response(
-          JSON.stringify({
-            error: {
-              message:
-                transformError instanceof Error ? transformError.message : "Invalid request format",
-              type: "invalid_request_error",
-            },
-          }),
-          {
-            status: 400,
-            statusText: "Bad Request",
-            headers: { "Content-Type": "application/json" },
-          }
+        return makeInvalidRequestResponse(
+          transformError instanceof Error ? transformError.message : "Invalid request format"
         );
-        return {
-          response: errorResp,
-          url: "",
-          headers: {},
-          transformedBody: bodyObj,
-        };
       }
 
       // Prepare browser-emulated headers (used by both paths)
@@ -949,9 +1042,7 @@ export class ClaudeWebExecutor extends BaseExecutor {
           signal: signal ?? null,
         });
         if (result.status > 0) {
-          if (result.status >= 200 && result.status < 300) {
-            pruneAndSetThreadState(sessionKey, pendingThreadState);
-          }
+          // Do not commit generated conversationId here: tryBackedChat does not return the real upstream conversationId.
           // Wrap captured SSE body as a Response so the existing
           // stream parser (transformFromClaude) can be reused.
           const upstreamResp = new Response(result.body, {

@@ -411,6 +411,8 @@ export function getCacheStats() {
 function hasToolCallingTurn(body: Record<string, unknown>): boolean {
   if (Array.isArray(body.tools) && body.tools.length > 0) return true;
   if (body.tool_choice !== undefined && body.tool_choice !== "none") return true;
+  if (Array.isArray(body.functions) && body.functions.length > 0) return true;
+  if (body.function_call !== undefined && body.function_call !== "none") return true;
   const msgs = Array.isArray(body.messages)
     ? body.messages
     : Array.isArray(body.input)
@@ -419,12 +421,26 @@ function hasToolCallingTurn(body: Record<string, unknown>): boolean {
   for (const m of msgs) {
     if (typeof m !== "object" || m === null) continue;
     const msg = m as Record<string, unknown>;
-    if (msg.role === "tool" || Array.isArray(msg.tool_calls)) return true;
+    if (
+      msg.role === "tool" ||
+      msg.role === "function" ||
+      msg.function_call !== undefined ||
+      msg.type === "function_call" ||
+      msg.type === "function_call_output" ||
+      (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0)
+    )
+      return true;
     if (Array.isArray(msg.content)) {
       for (const block of msg.content) {
         if (typeof block === "object" && block !== null) {
           const t = (block as Record<string, unknown>).type;
-          if (t === "tool_use" || t === "tool_result") return true;
+          if (
+            t === "tool_use" ||
+            t === "tool_result" ||
+            t === "function_call" ||
+            t === "function_call_output"
+          )
+            return true;
         }
       }
     }
