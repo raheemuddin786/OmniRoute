@@ -116,7 +116,13 @@ function getMemoryCache() {
  * @param {string} [apiKeyId] - API key ID for per-key isolation (prevents cross-user cache hits)
  * @returns {string} hex signature
  */
-export function generateSignature(model, conversation, temperature = 0, topP = 1, apiKeyId?: string) {
+export function generateSignature(
+  model,
+  conversation,
+  temperature = 0,
+  topP = 1,
+  apiKeyId?: string
+) {
   const payload = JSON.stringify({
     model,
     messages: normalizeConversation(conversation),
@@ -402,6 +408,30 @@ export function getCacheStats() {
   };
 }
 
+function hasToolCallingTurn(body: Record<string, unknown>): boolean {
+  if (Array.isArray(body.tools) && body.tools.length > 0) return true;
+  if (body.tool_choice !== undefined && body.tool_choice !== "none") return true;
+  const msgs = Array.isArray(body.messages)
+    ? body.messages
+    : Array.isArray(body.input)
+      ? body.input
+      : [];
+  for (const m of msgs) {
+    if (typeof m !== "object" || m === null) continue;
+    const msg = m as Record<string, unknown>;
+    if (msg.role === "tool" || Array.isArray(msg.tool_calls)) return true;
+    if (Array.isArray(msg.content)) {
+      for (const block of msg.content) {
+        if (typeof block === "object" && block !== null) {
+          const t = (block as Record<string, unknown>).type;
+          if (t === "tool_use" || t === "tool_result") return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Check if a cached response can be served for this request.
  * Works for both streaming and non-streaming requests (cache hit returns JSON).
@@ -412,6 +442,7 @@ export function isCacheableForRead(body, headers) {
   if ((getHeaderValue(headers, "x-omniroute-no-cache") || "").toLowerCase() === "true") {
     return false;
   }
+  if (hasToolCallingTurn(body)) return false;
   if (typeof body.temperature !== "number" || body.temperature !== 0) return false;
   return true;
 }
@@ -426,6 +457,7 @@ export function isCacheableForWrite(body, headers) {
   if ((getHeaderValue(headers, "x-omniroute-no-cache") || "").toLowerCase() === "true") {
     return false;
   }
+  if (hasToolCallingTurn(body)) return false;
   if (body.temperature !== 0) return false;
   return true;
 }

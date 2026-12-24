@@ -24,9 +24,41 @@ import { FETCH_TIMEOUT_MS } from "../config/constants.ts";
 import { tlsFetchClaude } from "../services/claudeTlsClient.ts";
 import { getCfClearanceToken } from "../services/claudeTurnstileSolver.ts";
 import { normalizeSessionCookieHeader } from "@/lib/providers/webCookieAuth";
-import { randomUUID } from "crypto";
+import { randomUUID, createHash } from "crypto";
 import { sanitizeErrorMessage } from "../utils/error.ts";
 import { tryBackedChat } from "../services/browserBackedChat.ts";
+
+// Session-to-conversation mapping with TTL for thread reuse and delta-only sending
+interface ClaudeWebThreadState {
+  conversationId: string;
+  syncedTurnCount: number;
+  prefixHash: string;
+  expiresAt: number;
+}
+const CLAUDE_WEB_THREAD_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const CLAUDE_WEB_THREAD_MAX_ENTRIES = 500;
+const claudeWebThreadMap = new Map<string, ClaudeWebThreadState>();
+
+function pruneAndSetThreadState(key: string, state: ClaudeWebThreadState): void {
+  const now = Date.now();
+  for (const [k, v] of claudeWebThreadMap.entries()) {
+    if (v.expiresAt <= now) claudeWebThreadMap.delete(k);
+  }
+  if (!claudeWebThreadMap.has(key) && claudeWebThreadMap.size >= CLAUDE_WEB_THREAD_MAX_ENTRIES) {
+    const oldestKey = claudeWebThreadMap.keys().next().value;
+    if (oldestKey !== undefined) claudeWebThreadMap.delete(oldestKey);
+  }
+  claudeWebThreadMap.set(key, state);
+}
+
+function hashMessagesPrefix(messages: unknown[], count: number): string {
+  const slice = messages.slice(0, count).map((m) => {
+    if (typeof m !== "object" || m === null) return "";
+    const msg = m as Record<string, unknown>;
+    return `${String(msg.role || "")}:${typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content ?? "")}`;
+  });
+  return createHash("sha256").update(slice.join("\n")).digest("hex").slice(0, 16);
+}
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 const CLAUDE_WEB_API_BASE = "https://claude.ai/api";
@@ -316,22 +348,66 @@ function getDefaultPersonalizedStyle(): ClaudeWebRequestPayload["personalized_st
   ];
 }
 
+function extractBlockText(b: unknown): string {
+  if (typeof b !== "object" || b === null) return "";
+  const block = b as Record<string, unknown>;
+  if ("text" in block && typeof block.text === "string") return block.text;
+  if (block.type === "tool_result") {
+    if (typeof block.content === "string") return block.content;
+    if (Array.isArray(block.content)) {
+      return block.content.map(extractBlockText).filter(Boolean).join("\n");
+    }
+    if (block.content !== undefined) return JSON.stringify(block.content);
+  }
+  return "";
+}
+
+function formatMessagesForPrompt(
+  messages: unknown[],
+  startIndex: number,
+  systemPrompt?: unknown
+): string {
+  const slice = messages.slice(startIndex);
+  const parts: string[] = [];
+  if (startIndex === 0 && systemPrompt) {
+    const sysText =
+      typeof systemPrompt === "string"
+        ? systemPrompt
+        : Array.isArray(systemPrompt)
+          ? systemPrompt.map(extractBlockText).filter(Boolean).join("\n")
+          : "";
+    if (sysText.trim()) parts.push(`system: ${sysText}`);
+  }
+  for (const msg of slice) {
+    if (typeof msg !== "object" || msg === null) continue;
+    const m = msg as Record<string, unknown>;
+    const role = String(m.role || "user");
+    const content =
+      typeof m.content === "string"
+        ? m.content
+        : Array.isArray(m.content)
+          ? m.content.map(extractBlockText).filter(Boolean).join("\n")
+          : String(m.content ?? "");
+    if (!content.trim()) continue;
+    if (slice.length === 1 && role === "user" && parts.length === 0) {
+      parts.push(content);
+    } else {
+      parts.push(`${role}: ${content}`);
+    }
+  }
+  return parts.join("\n\n");
+}
+
 /**
  * Transform OpenAI format to Claude Web format
  */
-function transformToClaude(body: Record<string, unknown>, model: string): ClaudeWebRequestPayload {
+function transformToClaude(
+  body: Record<string, unknown>,
+  model: string,
+  startIndex = 0
+): ClaudeWebRequestPayload {
   const messages = Array.isArray(body.messages) ? body.messages : [];
-
-  // Extract the last user message as the prompt
-  let prompt = "";
-  for (const msg of messages) {
-    if (typeof msg === "object" && msg !== null) {
-      const message = msg as Record<string, unknown>;
-      if (message.role === "user") {
-        prompt = String(message.content || "");
-      }
-    }
-  }
+  const prompt = formatMessagesForPrompt(messages, startIndex, body.system);
 
   if (!prompt.trim()) {
     throw new Error("No user message found in request");
@@ -719,17 +795,17 @@ export class ClaudeWebExecutor extends BaseExecutor {
         log,
       });
       const deviceId = readClaudeWebDeviceId(credentials);
+      const rawMessages = Array.isArray(bodyObj.messages) ? bodyObj.messages : [];
 
-      // Transform request to Claude format
-      let claudePayload: ClaudeWebRequestPayload;
-      try {
-        claudePayload = transformToClaude(bodyObj, model);
-      } catch (transformError) {
+      // Validate prompt before any network call
+      if (
+        rawMessages.length === 0 ||
+        !formatMessagesForPrompt(rawMessages, 0, bodyObj.system).trim()
+      ) {
         const errorResp = new Response(
           JSON.stringify({
             error: {
-              message:
-                transformError instanceof Error ? transformError.message : "Invalid request format",
+              message: "No user message found in request",
               type: "invalid_request_error",
             },
           }),
@@ -760,9 +836,83 @@ export class ClaudeWebExecutor extends BaseExecutor {
         }
       }
 
-      if (!conversationId) {
-        // Generate a new conversation ID if not provided
+      let lastAssistantIdx = -1;
+      for (let i = rawMessages.length - 1; i >= 0; i--) {
+        const m = rawMessages[i] as Record<string, unknown> | null;
+        if (m && typeof m === "object" && m.role === "assistant") {
+          lastAssistantIdx = i;
+          break;
+        }
+      }
+
+      const firstUserMsg = rawMessages.find(
+        (m) => typeof m === "object" && m !== null && (m as Record<string, unknown>).role === "user"
+      );
+      const actorId =
+        ((credentials as any)?.apiKeyId as string | undefined) ||
+        ((credentials as any)?.sessionId as string | undefined) ||
+        ((credentials as any)?.connectionId as string | undefined) ||
+        "anon";
+      const sessionKey = `${orgId || "default"}:${actorId}:${hashMessagesPrefix(
+        [bodyObj.system ?? "", firstUserMsg ?? ""],
+        2
+      )}`;
+
+      const now = Date.now();
+      const existing = claudeWebThreadMap.get(sessionKey);
+      let reusedThread = false;
+      let startIndex = 0;
+
+      if (conversationId) {
+        reusedThread = lastAssistantIdx >= 0;
+        startIndex = reusedThread ? lastAssistantIdx + 1 : 0;
+      } else if (
+        existing &&
+        existing.expiresAt > now &&
+        rawMessages.length > existing.syncedTurnCount &&
+        hashMessagesPrefix(rawMessages, existing.syncedTurnCount) === existing.prefixHash
+      ) {
+        conversationId = existing.conversationId;
+        reusedThread = true;
+        startIndex = lastAssistantIdx >= 0 ? lastAssistantIdx + 1 : existing.syncedTurnCount;
+      } else {
         conversationId = randomUUID();
+        reusedThread = false;
+        startIndex = 0;
+      }
+
+      const pendingThreadState: ClaudeWebThreadState = {
+        conversationId,
+        syncedTurnCount: rawMessages.length,
+        prefixHash: hashMessagesPrefix(rawMessages, rawMessages.length),
+        expiresAt: now + CLAUDE_WEB_THREAD_TTL_MS,
+      };
+
+      // Transform request to Claude format
+      let claudePayload: ClaudeWebRequestPayload;
+      try {
+        claudePayload = transformToClaude(bodyObj, model, startIndex);
+      } catch (transformError) {
+        const errorResp = new Response(
+          JSON.stringify({
+            error: {
+              message:
+                transformError instanceof Error ? transformError.message : "Invalid request format",
+              type: "invalid_request_error",
+            },
+          }),
+          {
+            status: 400,
+            statusText: "Bad Request",
+            headers: { "Content-Type": "application/json" },
+          }
+        );
+        return {
+          response: errorResp,
+          url: "",
+          headers: {},
+          transformedBody: bodyObj,
+        };
       }
 
       // Prepare browser-emulated headers (used by both paths)
@@ -786,7 +936,9 @@ export class ClaudeWebExecutor extends BaseExecutor {
           : `${CLAUDE_WEB_API_BASE}/chat_conversations/PLACEHOLDER/completion`;
         const result = await tryBackedChat({
           poolKey: "claude-web",
-          chatPageUrl: "https://claude.ai/new",
+          chatPageUrl: reusedThread
+            ? `https://claude.ai/chat/${conversationId}`
+            : "https://claude.ai/new",
           chatUrl: completionUrl,
           chatUrlMatchDomain: "claude.ai",
           cookieString: rawCookie,
@@ -797,6 +949,9 @@ export class ClaudeWebExecutor extends BaseExecutor {
           signal: signal ?? null,
         });
         if (result.status > 0) {
+          if (result.status >= 200 && result.status < 300) {
+            pruneAndSetThreadState(sessionKey, pendingThreadState);
+          }
           // Wrap captured SSE body as a Response so the existing
           // stream parser (transformFromClaude) can be reused.
           const upstreamResp = new Response(result.body, {
@@ -1021,6 +1176,7 @@ export class ClaudeWebExecutor extends BaseExecutor {
       }
 
       // Stream the response (shared with the browser-backed path).
+      pruneAndSetThreadState(sessionKey, pendingThreadState);
       return {
         response: await buildClaudeStreamingResponse(fetchResponse, model, log, fetchResponse.body),
         url: completionUrl,
