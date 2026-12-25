@@ -196,3 +196,105 @@ test("M: ClaudeWebExecutor includes required fields in execute result", async ()
     reset();
   }
 });
+
+test("N: prepareClaudeWebTurn accepts attachment-only user turn on new thread", async () => {
+  const { prepareClaudeWebTurn } = await import("../../open-sse/executors/claude-web/session.ts");
+  const turn = prepareClaudeWebTurn({
+    body: {
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "image_url",
+              image_url: { url: "data:text/plain;base64,SGVsbG8=" },
+            },
+          ],
+        },
+      ],
+    },
+    model: "claude-haiku-5-5",
+    credentials: { apiKey: "sessionKey=test" },
+    organizationId: "org-test",
+    normalizedCookie: "sessionKey=test",
+  });
+  assert.equal(turn.payload.prompt, "Analyze the attached image(s).");
+});
+
+test("O: prepareClaudeWebTurn accepts tool-ending turn (role=tool and Anthropic tool_result)", async () => {
+  const { prepareClaudeWebTurn } = await import("../../open-sse/executors/claude-web/session.ts");
+  const turnOpenAi = prepareClaudeWebTurn({
+    body: {
+      messages: [
+        { role: "user", content: "Run tool" },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "1", function: { name: "ping", arguments: "{}" } }],
+        },
+        { role: "tool", content: "pong" },
+      ],
+    },
+    model: "claude-haiku-5-5",
+    credentials: { apiKey: "sessionKey=test" },
+    organizationId: "org-test",
+    normalizedCookie: "sessionKey=test",
+  });
+  assert.ok(turnOpenAi.payload.prompt.includes("pong"));
+
+  const turnAnthropic = prepareClaudeWebTurn({
+    body: {
+      messages: [
+        { role: "user", content: "Run tool" },
+        { role: "assistant", content: [{ type: "tool_use", name: "ping", input: {} }] },
+        { role: "user", content: [{ type: "tool_result", content: "pong" }] },
+      ],
+    },
+    model: "claude-haiku-5-5",
+    credentials: { apiKey: "sessionKey=test" },
+    organizationId: "org-test",
+    normalizedCookie: "sessionKey=test",
+  });
+  assert.ok(turnAnthropic.payload.prompt.includes("[tool_result: pong]"));
+});
+
+test("P: prepareClaudeWebTurn rejects stale attachment when current turn is empty", async () => {
+  const { prepareClaudeWebTurn } = await import("../../open-sse/executors/claude-web/session.ts");
+  assert.throws(
+    () =>
+      prepareClaudeWebTurn({
+        body: {
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "image_url", image_url: { url: "data:text/plain;base64,SGVsbG8=" } },
+              ],
+            },
+            { role: "assistant", content: "ok" },
+            { role: "user", content: "   " },
+          ],
+        },
+        model: "claude-haiku-5-5",
+        credentials: { apiKey: "sessionKey=test" },
+        organizationId: "org-test",
+        normalizedCookie: "sessionKey=test",
+      }),
+    /No user message found in request/
+  );
+});
+
+test("Q: prepareClaudeWebTurn rejects empty request", async () => {
+  const { prepareClaudeWebTurn } = await import("../../open-sse/executors/claude-web/session.ts");
+  assert.throws(
+    () =>
+      prepareClaudeWebTurn({
+        body: { messages: [] },
+        model: "claude-haiku-5-5",
+        credentials: { apiKey: "sessionKey=test" },
+        organizationId: "org-test",
+        normalizedCookie: "sessionKey=test",
+      }),
+    /No user message found in request/
+  );
+});

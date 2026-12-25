@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "crypto";
 import { z } from "zod";
 
 import type { ProviderCredentials } from "../base.ts";
+import { extractClaudeWebAttachments } from "./attachments.ts";
 import {
   transformToClaude,
   type ClaudeWebOperation,
@@ -183,9 +184,13 @@ function normalizeMessages(body: Record<string, unknown>): NormalizedMessage[] {
     if (typeof message.role !== "string" || !message.role.trim()) continue;
     const contentText = normalizeContent(message.content);
     const toolCallsText = formatToolCallsText(message.tool_calls);
-    const combined = [contentText, toolCallsText].filter((s) => s.trim().length > 0).join("\n");
+    let combined = [contentText, toolCallsText].filter((s) => s.trim().length > 0).join("\n");
+    const role = message.role.trim().toLowerCase();
+    if (!combined.trim() && role === "user" && extractClaudeWebAttachments([message]).length > 0) {
+      combined = "Analyze the attached image(s).";
+    }
     normalized.push({
-      role: message.role.trim().toLowerCase(),
+      role,
       content: combined,
     });
   }
@@ -294,9 +299,9 @@ function readLegacyConversationId(credentials: ProviderCredentials): string | un
   return typeof candidate === "string" && candidate.trim() ? candidate.trim() : undefined;
 }
 
-function latestUserIndex(messages: ReadonlyArray<NormalizedMessage>): number {
+function latestUserOrToolIndex(messages: ReadonlyArray<NormalizedMessage>): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index].role === "user") return index;
+    if (messages[index].role === "user" || messages[index].role === "tool") return index;
   }
   return -1;
 }
@@ -417,16 +422,21 @@ function prepareCompletionTurn(
   input: PrepareClaudeWebTurnInput,
   context: PrepareTurnContext
 ): PreparedClaudeWebTurn {
-  const userIndex = latestUserIndex(context.messages);
+  const userIndex = latestUserOrToolIndex(context.messages);
   if (userIndex < 0 || !context.messages[userIndex].content.trim()) {
     throw new Error("No user message found in request");
   }
 
   const conversation = resolveCompletionConversation(context, userIndex);
+  const rawTurnContent = context.messages[userIndex].content;
+  const userContent =
+    !conversation.isNewConversation && context.messages[userIndex].role === "tool"
+      ? `tool result: ${rawTurnContent}`
+      : rawTurnContent;
   const prompt =
     conversation.isNewConversation && context.messages.length > 1
       ? buildRecoveryPrompt(context.messages)
-      : context.messages[userIndex].content;
+      : userContent;
   const humanMessageUuid = randomUUID();
   const operation: ClaudeWebOperation = "completion";
   const turnFields: ClaudeWebTurnFields = {

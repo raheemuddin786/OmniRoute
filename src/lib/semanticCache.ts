@@ -636,9 +636,9 @@ export function getCacheStats() {
  */
 function hasToolCallingTurn(body: Record<string, unknown>): boolean {
   if (Array.isArray(body.tools) && body.tools.length > 0) return true;
-  if (body.tool_choice !== undefined && body.tool_choice !== "none") return true;
+  if (body.tool_choice != null && body.tool_choice !== "none") return true;
   if (Array.isArray(body.functions) && body.functions.length > 0) return true;
-  if (body.function_call !== undefined && body.function_call !== "none") return true;
+  if (body.function_call != null && body.function_call !== "none") return true;
   const msgs = Array.isArray(body.messages)
     ? body.messages
     : Array.isArray(body.input)
@@ -650,7 +650,7 @@ function hasToolCallingTurn(body: Record<string, unknown>): boolean {
     if (
       msg.role === "tool" ||
       msg.role === "function" ||
-      msg.function_call !== undefined ||
+      msg.function_call != null ||
       msg.type === "function_call" ||
       msg.type === "function_call_output" ||
       (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0)
