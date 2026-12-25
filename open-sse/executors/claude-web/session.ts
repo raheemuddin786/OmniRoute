@@ -139,6 +139,17 @@ function normalizeContent(content: unknown): string {
     if (content && typeof content === "object") {
       const record = content as Record<string, unknown>;
       if (typeof record.text === "string") return record.text;
+      if (record.type === "image") {
+        const src =
+          record.source && typeof record.source === "object" && !Array.isArray(record.source)
+            ? (record.source as Record<string, unknown>)
+            : undefined;
+        const media = typeof src?.media_type === "string" ? src.media_type : "";
+        return media ? `[image: ${media}]` : "[image]";
+      }
+      if (record.type === "image_url") {
+        return "[image]";
+      }
       if (record.type === "tool_use") {
         const name = typeof record.name === "string" ? record.name : "tool";
         const input = record.input !== undefined ? JSON.stringify(record.input) : "{}";
@@ -159,6 +170,17 @@ function normalizeContent(content: unknown): string {
       if (!part || typeof part !== "object" || Array.isArray(part)) return "";
       const record = part as Record<string, unknown>;
       if (typeof record.text === "string") return record.text;
+      if (record.type === "image") {
+        const src =
+          record.source && typeof record.source === "object" && !Array.isArray(record.source)
+            ? (record.source as Record<string, unknown>)
+            : undefined;
+        const media = typeof src?.media_type === "string" ? src.media_type : "";
+        return media ? `[image: ${media}]` : "[image]";
+      }
+      if (record.type === "image_url") {
+        return "[image]";
+      }
       if (record.type === "tool_use") {
         const name = typeof record.name === "string" ? record.name : "tool";
         const input = record.input !== undefined ? JSON.stringify(record.input) : "{}";

@@ -218,7 +218,7 @@ test("N: prepareClaudeWebTurn accepts attachment-only user turn on new thread", 
     organizationId: "org-test",
     normalizedCookie: "sessionKey=test",
   });
-  assert.equal(turn.payload.prompt, "Analyze the attached image(s).");
+  assert.equal(turn.payload.prompt, "[image]");
 });
 
 test("O: prepareClaudeWebTurn accepts tool-ending turn (role=tool and Anthropic tool_result)", async () => {
@@ -297,4 +297,40 @@ test("Q: prepareClaudeWebTurn rejects empty request", async () => {
       }),
     /No user message found in request/
   );
+});
+
+test("R: prepareClaudeWebTurn accepts Anthropic tool_result with nested base64 image", async () => {
+  const { prepareClaudeWebTurn } = await import("../../open-sse/executors/claude-web/session.ts");
+  const turn = prepareClaudeWebTurn({
+    body: {
+      messages: [
+        { role: "user", content: "Check screenshot" },
+        { role: "assistant", content: [{ type: "tool_use", name: "screenshot", input: {} }] },
+        {
+          role: "user",
+          content: [
+            {
+              tool_use_id: "toolu_01GttEJriDXCtNikE8d76vLC",
+              type: "tool_result",
+              content: [
+                {
+                  type: "image",
+                  source: {
+                    type: "base64",
+                    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                    media_type: "image/png",
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    model: "claude-haiku-5-5",
+    credentials: { apiKey: "sessionKey=test" },
+    organizationId: "org-test",
+    normalizedCookie: "sessionKey=test",
+  });
+  assert.ok(turn.payload.prompt.includes("[tool_result: [image: image/png]]"));
 });
