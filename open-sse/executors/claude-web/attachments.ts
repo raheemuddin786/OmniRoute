@@ -1,17 +1,25 @@
 /**
- * Claude Web attachment extraction (#14742).
+ * Claude Web attachment & binary image extraction (#14742).
  *
- * claude.ai's completion endpoint takes text attachments inline as
- * `{ file_name, file_type, file_size, extracted_content }`. Binary/image
- * attachments need an upload round-trip (file uuid) that is not implemented
- * yet, so only text-bearing parts are forwarded here.
+ * Text-bearing parts are forwarded inline in `attachments`; binary images
+ * (base64 `image` / `image_url` blocks, including nested `tool_result.content`)
+ * are uploaded via `/wiggle/upload-file` and referenced in `files`.
  */
+
+import { randomUUID } from "crypto";
+import { tlsFetchClaude } from "../../services/claudeTlsClient.ts";
 
 export interface ClaudeWebAttachment {
   file_name: string;
   file_type: string;
   file_size: number;
   extracted_content: string;
+}
+
+export interface ClaudeWebBinaryImage {
+  data: Buffer;
+  mediaType: string;
+  fileName: string;
 }
 
 const DATA_URL_RE = /^data:([^;,]+)((?:;[^;,]+)*),(.*)$/s;
@@ -85,4 +93,129 @@ export function extractClaudeWebAttachments(messages: unknown[]): ClaudeWebAttac
     if (attachment) out.push(attachment);
   });
   return out;
+}
+
+function extractImageFromBlock(part: unknown, index: number): ClaudeWebBinaryImage[] {
+  if (!isRecord(part)) return [];
+  if (part.type === "tool_result" && Array.isArray(part.content)) {
+    const nested: ClaudeWebBinaryImage[] = [];
+    for (const item of part.content) {
+      nested.push(...extractImageFromBlock(item, index + nested.length));
+    }
+    return nested;
+  }
+  if (part.type === "image" && isRecord(part.source) && part.source.type === "base64") {
+    const data = part.source.data;
+    const mediaType =
+      typeof part.source.media_type === "string" ? part.source.media_type : "image/png";
+    if (typeof data === "string" && data.trim()) {
+      const buf = Buffer.from(data, "base64");
+      if (buf.length === 0) return [];
+      const ext = (mediaType.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "") || "png";
+      return [
+        {
+          data: buf,
+          mediaType,
+          fileName: `image-${index + 1}.${ext}`,
+        },
+      ];
+    }
+  }
+  if (part.type === "image_url" && isRecord(part.image_url)) {
+    const url = part.image_url.url;
+    if (typeof url === "string") {
+      const match = DATA_URL_RE.exec(url);
+      if (match && match[1].toLowerCase().startsWith("image/") && /;base64/i.test(match[2])) {
+        const buf = Buffer.from(match[3], "base64");
+        if (buf.length === 0) return [];
+        const mediaType = match[1].toLowerCase();
+        const ext = (mediaType.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "") || "png";
+        return [
+          {
+            data: buf,
+            mediaType,
+            fileName: `image-${index + 1}.${ext}`,
+          },
+        ];
+      }
+    }
+  }
+  return [];
+}
+
+/** Collect binary images from the latest message (including nested tool_result.content). */
+export function extractClaudeWebBinaryImages(messages: unknown[]): ClaudeWebBinaryImage[] {
+  if (!Array.isArray(messages) || messages.length === 0) return [];
+  const last = messages[messages.length - 1];
+  if (!isRecord(last) || !Array.isArray(last.content)) return [];
+  const images: ClaudeWebBinaryImage[] = [];
+  for (const part of last.content) {
+    images.push(...extractImageFromBlock(part, images.length));
+  }
+  return images;
+}
+
+export async function uploadClaudeWebImage(params: {
+  organizationId: string;
+  conversationId: string;
+  image: ClaudeWebBinaryImage;
+  cookieHeader: string;
+  headers: Record<string, string>;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const boundary = `----OmniRouteFormBoundary${randomUUID().replace(/-/g, "")}`;
+  const chunks: Buffer[] = [];
+  const pushField = (name: string, value: string) => {
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
+        "utf8"
+      )
+    );
+  };
+
+  chunks.push(
+    Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${params.image.fileName}"\r\nContent-Type: ${params.image.mediaType}\r\n\r\n`,
+      "utf8"
+    )
+  );
+  chunks.push(params.image.data);
+  chunks.push(Buffer.from("\r\n", "utf8"));
+
+  pushField("client_upload_id", randomUUID());
+  pushField("reuse_first_upload", "true");
+  pushField("announce_upload", "true");
+  chunks.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
+
+  const body = Buffer.concat(chunks);
+  const uploadUrl = `https://claude.ai/api/organizations/${params.organizationId}/conversations/${params.conversationId}/wiggle/upload-file`;
+  const cleanHeaders: Record<string, string> = {};
+  for (const [k, v] of Object.entries(params.headers)) {
+    if (k.toLowerCase() !== "content-type") cleanHeaders[k] = v;
+  }
+  const resp = await tlsFetchClaude(uploadUrl, {
+    method: "POST",
+    headers: {
+      ...cleanHeaders,
+      Accept: "*/*",
+      "Content-Type": `multipart/form-data; boundary=${boundary}`,
+      Cookie: params.cookieHeader,
+    },
+    body,
+    timeoutMs: params.timeoutMs,
+    signal: params.signal,
+  });
+
+  if (resp.status < 200 || resp.status >= 300) {
+    throw new Error(`Claude Web image upload failed (${resp.status})`);
+  }
+
+  const parsed = JSON.parse(resp.text ?? "{}") as { file_uuid?: string; uuid?: string };
+  const fileUuid = parsed.file_uuid || parsed.uuid;
+  if (!fileUuid) {
+    throw new Error("Claude Web image upload returned no file_uuid");
+  }
+  return fileUuid;
 }

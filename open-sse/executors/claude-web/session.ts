@@ -2,7 +2,11 @@ import { createHash, randomUUID } from "crypto";
 import { z } from "zod";
 
 import type { ProviderCredentials } from "../base.ts";
-import { extractClaudeWebAttachments } from "./attachments.ts";
+import {
+  extractClaudeWebAttachments,
+  extractClaudeWebBinaryImages,
+  type ClaudeWebBinaryImage,
+} from "./attachments.ts";
 import {
   transformToClaude,
   type ClaudeWebOperation,
@@ -92,6 +96,7 @@ export interface PreparedClaudeWebTurn {
   pageUrl: string;
   endpointSuffix: "completion" | "retry_completion";
   payload: ClaudeWebRequestPayload;
+  binaryImages?: ClaudeWebBinaryImage[];
   responseMetadata: Record<string, string>;
   /** @internal Canonical request state used only to commit a completed turn. */
   commitTranscript: ReadonlyArray<NormalizedMessage>;
@@ -145,10 +150,10 @@ function normalizeContent(content: unknown): string {
             ? (record.source as Record<string, unknown>)
             : undefined;
         const media = typeof src?.media_type === "string" ? src.media_type : "";
-        return media ? `[image: ${media}]` : "[image]";
+        return media ? `[image attached: ${media}]` : "[image attached]";
       }
       if (record.type === "image_url") {
-        return "[image]";
+        return "[image attached]";
       }
       if (record.type === "tool_use") {
         const name = typeof record.name === "string" ? record.name : "tool";
@@ -176,10 +181,10 @@ function normalizeContent(content: unknown): string {
             ? (record.source as Record<string, unknown>)
             : undefined;
         const media = typeof src?.media_type === "string" ? src.media_type : "";
-        return media ? `[image: ${media}]` : "[image]";
+        return media ? `[image attached: ${media}]` : "[image attached]";
       }
       if (record.type === "image_url") {
-        return "[image]";
+        return "[image attached]";
       }
       if (record.type === "tool_use") {
         const name = typeof record.name === "string" ? record.name : "tool";
@@ -283,9 +288,13 @@ function escapeXml(value: string): string {
 }
 
 function buildRecoveryPrompt(messages: ReadonlyArray<NormalizedMessage>): string {
-  const blocks = messages.map(
-    ({ role, content }) => `<message role="${escapeXml(role)}">\n${escapeXml(content)}\n</message>`
-  );
+  const blocks = messages.map(({ role, content }, index) => {
+    const normalizedContent =
+      index < messages.length - 1
+        ? content.replace(/\[image attached(?:: [^\]]+)?\]/g, "[earlier image, not available]")
+        : content;
+    return `<message role="${escapeXml(role)}">\n${escapeXml(normalizedContent)}\n</message>`;
+  });
   return `${RECOVERY_PROMPT_HEADER}\n\n${blocks.join("\n\n")}`;
 }
 
@@ -494,6 +503,9 @@ function prepareCompletionTurn(
       : `https://claude.ai/chat/${encodeURIComponent(conversation.conversationId)}`,
     endpointSuffix: "completion",
     payload: transformToClaude(input.body, input.model, turnFields),
+    binaryImages: extractClaudeWebBinaryImages(
+      Array.isArray(input.body.messages) ? input.body.messages : []
+    ),
     responseMetadata,
     commitTranscript: context.messages.map((message) => ({ ...message })),
     ...(conversation.sourceCacheKey ? { sourceCacheKey: conversation.sourceCacheKey } : {}),

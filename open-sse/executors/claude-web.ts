@@ -38,6 +38,7 @@ import {
   findClaudeWebListedModel,
   type ClaudeWebRequestPayload,
 } from "./claude-web/payload.ts";
+import { uploadClaudeWebImage } from "./claude-web/attachments.ts";
 import {
   commitClaudeWebTurn,
   invalidateClaudeWebTurn,
@@ -581,6 +582,34 @@ export class ClaudeWebExecutor extends BaseExecutor {
       ...getBrowserHeaders(deviceId, turn.pageUrl, turn.payload.locale),
       ...getClientHeaders(clientBuild),
     };
+    if (turn.binaryImages && turn.binaryImages.length > 0) {
+      try {
+        const existingFiles = new Set(
+          turn.payload.files.filter((f): f is string => typeof f === "string")
+        );
+        for (const image of turn.binaryImages) {
+          const fileUuid = await uploadClaudeWebImage({
+            organizationId,
+            conversationId: turn.conversationId,
+            image,
+            cookieHeader,
+            headers,
+            timeoutMs: FETCH_TIMEOUT_MS,
+            signal,
+          });
+          if (!existingFiles.has(fileUuid)) {
+            existingFiles.add(fileUuid);
+            turn.payload.files.push(fileUuid);
+          }
+        }
+        turn.binaryImages = [];
+      } catch (uploadError) {
+        return makeExecutionResult(
+          makeErrorResponse(502, sanitizeErrorMessage(uploadError)),
+          initialAuditBody
+        );
+      }
+    }
     const transportRequest: ClaudeWebTransportRequest = {
       scopeKey: turn.accountScope,
       organizationId,

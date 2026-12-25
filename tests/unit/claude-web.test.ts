@@ -218,7 +218,7 @@ test("N: prepareClaudeWebTurn accepts attachment-only user turn on new thread", 
     organizationId: "org-test",
     normalizedCookie: "sessionKey=test",
   });
-  assert.equal(turn.payload.prompt, "[image]");
+  assert.equal(turn.payload.prompt, "[image attached]");
 });
 
 test("O: prepareClaudeWebTurn accepts tool-ending turn (role=tool and Anthropic tool_result)", async () => {
@@ -332,5 +332,21 @@ test("R: prepareClaudeWebTurn accepts Anthropic tool_result with nested base64 i
     organizationId: "org-test",
     normalizedCookie: "sessionKey=test",
   });
-  assert.ok(turn.payload.prompt.includes("[tool_result: [image: image/png]]"));
+  assert.ok(turn.payload.prompt.includes("[tool_result: [image attached: image/png]]"));
+  assert.equal(turn.binaryImages?.length, 1);
+  assert.equal(turn.binaryImages?.[0]?.mediaType, "image/png");
+});
+
+test("S: extractClaudeWebBinaryImages rejects empty base64", async () => {
+  const { extractClaudeWebBinaryImages } =
+    await import("../../open-sse/executors/claude-web/attachments.ts");
+  const images = extractClaudeWebBinaryImages([
+    {
+      role: "user",
+      content: [
+        { type: "image", source: { type: "base64", data: "   ", media_type: "image/png" } },
+      ],
+    },
+  ]);
+  assert.equal(images.length, 0);
 });
