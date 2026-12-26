@@ -298,6 +298,30 @@ function withLiveZoneStats(
 ): CompressionResult {
   const originalTokens = estimateCompressionTokens(body);
   const compressedTokens = estimateCompressionTokens(result.body);
+  if (compressedTokens >= originalTokens && !result.compressed) {
+    const base = result.stats;
+    return {
+      ...result,
+      body,
+      compressed: false,
+      stats: {
+        ...(base ?? {
+          techniquesUsed: [],
+          mode: "stacked",
+          timestamp: Date.now(),
+        }),
+        originalTokens,
+        compressedTokens: originalTokens,
+        savingsPercent: 0,
+        techniquesUsed: [...(base?.techniquesUsed ?? [])],
+        liveZone: {
+          cacheHit: true,
+          frozenItems,
+          liveItems,
+        },
+      },
+    };
+  }
   const savingsPercent =
     originalTokens > 0
       ? Math.max(
