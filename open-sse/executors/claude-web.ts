@@ -572,10 +572,31 @@ export class ClaudeWebExecutor extends BaseExecutor {
       );
     }
 
+    const promptChars = turn.payload.prompt.length;
+    const toolsChars = JSON.stringify(turn.payload.tools).length;
+    const totalPayloadChars = promptChars + toolsChars;
+    const maxPayloadCharsRaw = Number(process.env.OMNIROUTE_CLAUDE_WEB_MAX_PAYLOAD_CHARS);
+    const maxPayloadChars =
+      Number.isFinite(maxPayloadCharsRaw) && maxPayloadCharsRaw > 0 ? maxPayloadCharsRaw : 800_000;
+
     log?.debug?.(
       "CLAUDE-WEB",
-      `Payload sizes: promptChars=${turn.payload.prompt.length}, toolsChars=${JSON.stringify(turn.payload.tools).length}, toolsCount=${turn.payload.tools.length}, toolsOmitted=${Boolean(turn.toolsOmitted)}`
+      `Payload sizes: promptChars=${promptChars}, toolsChars=${toolsChars}, toolsCount=${turn.payload.tools.length}, toolsOmitted=${Boolean(turn.toolsOmitted)}`
     );
+
+    if (totalPayloadChars > maxPayloadChars) {
+      log?.warn?.(
+        "CLAUDE-WEB",
+        `Payload exceeds max chars (${totalPayloadChars} > ${maxPayloadChars}; promptChars=${promptChars}, toolsChars=${toolsChars})`
+      );
+      return makeExecutionResult(
+        makeErrorResponse(
+          413,
+          `Claude Web payload too large (${totalPayloadChars} chars > ${maxPayloadChars} limit; promptChars=${promptChars}, toolsChars=${toolsChars})`
+        ),
+        initialAuditBody
+      );
+    }
 
     const url = makeCompletionUrl(turn, organizationId);
     const clientBuild = await this.resolveClientBuild({

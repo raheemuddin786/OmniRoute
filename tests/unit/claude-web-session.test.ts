@@ -382,4 +382,9 @@ describe("Claude Web conversation sessions", () => {
     assert.equal(turnDefault.payload.tools.length, 1);
     assert.equal(turnDefault.toolsOmitted, false);
   });
+
+  it("loads compression worker module without @/ alias errors", async () => {
+    const lite = await import("../../open-sse/services/compression/lite.ts");
+    assert.ok(Object.keys(lite).length > 0);
+  });
 });
