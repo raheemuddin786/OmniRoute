@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "crypto";
+import { getDbInstance } from "../../../src/lib/db/core.ts";
 import { z } from "zod";
 
 import type { ProviderCredentials } from "../base.ts";
@@ -29,6 +30,7 @@ type CachedClaudeWebConversation = {
   accountScope: string;
   conversationId: string;
   parentMessageUuid: string;
+  toolsHash?: string;
   expiresAt: number;
 };
 
@@ -102,6 +104,10 @@ export interface PreparedClaudeWebTurn {
   commitTranscript: ReadonlyArray<NormalizedMessage>;
   /** @internal Cache entry that supplied this turn's continuation state. */
   sourceCacheKey?: string;
+  /** @internal True when tools were omitted on a reused thread with matching hash. */
+  toolsOmitted?: boolean;
+  /** @internal Stable hash of the normalized tool list for this turn. */
+  toolsHash?: string;
 }
 
 function now(): number {
@@ -110,6 +116,20 @@ function now(): number {
 
 function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
+}
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0
+  );
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
+}
+
+function hashTools(tools: unknown): string {
+  if (!Array.isArray(tools) || tools.length === 0) return "";
+  return hash(stableStringify(tools));
 }
 
 function formatToolCallsText(toolCalls: unknown): string {
@@ -247,14 +267,69 @@ function makeCacheKey(accountScope: string, messages: ReadonlyArray<NormalizedMe
   return hash(`${accountScope}${String.fromCharCode(32)}${canonicalizeTranscript(messages)}`);
 }
 
-function lookupCache(key: string): CachedClaudeWebConversation | null {
-  const entry = conversationCache.get(key);
-  if (!entry) return null;
-  if (now() >= entry.expiresAt) {
-    conversationCache.delete(key);
+let _claudeWebSessionsTableReady = false;
+
+function getClaudeWebSessionsDb() {
+  try {
+    const db = getDbInstance();
+    if (!_claudeWebSessionsTableReady) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS claude_web_sessions (
+          cache_key TEXT PRIMARY KEY,
+          account_scope TEXT NOT NULL,
+          conversation_id TEXT NOT NULL,
+          parent_message_uuid TEXT NOT NULL,
+          tools_hash TEXT,
+          expires_at INTEGER NOT NULL
+        )
+      `);
+      _claudeWebSessionsTableReady = true;
+    }
+    return db;
+  } catch {
     return null;
   }
-  return entry;
+}
+
+function lookupCache(key: string): CachedClaudeWebConversation | null {
+  const currentTime = now();
+  const entry = conversationCache.get(key);
+  if (entry) {
+    if (currentTime >= entry.expiresAt) {
+      conversationCache.delete(key);
+      return null;
+    }
+    return entry;
+  }
+  const db = getClaudeWebSessionsDb();
+  if (!db) return null;
+  try {
+    const row = db
+      .prepare(
+        "SELECT account_scope, conversation_id, parent_message_uuid, tools_hash, expires_at FROM claude_web_sessions WHERE cache_key = ? AND expires_at > ?"
+      )
+      .get(key, currentTime) as
+      | {
+          account_scope: string;
+          conversation_id: string;
+          parent_message_uuid: string;
+          tools_hash: string | null;
+          expires_at: number;
+        }
+      | undefined;
+    if (!row) return null;
+    const hydrated: CachedClaudeWebConversation = {
+      accountScope: row.account_scope,
+      conversationId: row.conversation_id,
+      parentMessageUuid: row.parent_message_uuid,
+      ...(row.tools_hash ? { toolsHash: row.tools_hash } : {}),
+      expiresAt: row.expires_at,
+    };
+    conversationCache.set(key, hydrated);
+    return hydrated;
+  } catch {
+    return null;
+  }
 }
 
 function pruneExpiredEntries(): void {
@@ -271,11 +346,38 @@ function rememberCache(key: string, entry: Omit<CachedClaudeWebConversation, "ex
     const oldestKey = conversationCache.keys().next().value;
     if (typeof oldestKey !== "string") break;
     conversationCache.delete(oldestKey);
+    const db = getClaudeWebSessionsDb();
+    if (db) {
+      try {
+        db.prepare("DELETE FROM claude_web_sessions WHERE cache_key = ?").run(oldestKey);
+      } catch {
+        // Ignore DB eviction errors
+      }
+    }
   }
-  conversationCache.set(key, {
+  const expiresAt = now() + CLAUDE_WEB_SESSION_TTL_MS;
+  const fullEntry: CachedClaudeWebConversation = {
     ...entry,
-    expiresAt: now() + CLAUDE_WEB_SESSION_TTL_MS,
-  });
+    expiresAt,
+  };
+  conversationCache.set(key, fullEntry);
+  const db = getClaudeWebSessionsDb();
+  if (db) {
+    try {
+      db.prepare(
+        "INSERT OR REPLACE INTO claude_web_sessions (cache_key, account_scope, conversation_id, parent_message_uuid, tools_hash, expires_at) VALUES (?, ?, ?, ?, ?, ?)"
+      ).run(
+        key,
+        fullEntry.accountScope,
+        fullEntry.conversationId,
+        fullEntry.parentMessageUuid,
+        fullEntry.toolsHash ?? null,
+        expiresAt
+      );
+    } catch {
+      // Best-effort persistence; memory cache remains authoritative for this process.
+    }
+  }
 }
 
 function escapeXml(value: string): string {
@@ -445,7 +547,9 @@ function resolveCompletionConversation(
     conversationId,
     parentMessageUuid,
     isNewConversation: !parentMessageUuid,
-    ...(cached && cacheMatchesExplicitConversation ? { sourceCacheKey: lookupKey } : {}),
+    ...(cached && cacheMatchesExplicitConversation
+      ? { sourceCacheKey: lookupKey, cachedToolsHash: cached.toolsHash }
+      : {}),
   };
 }
 
@@ -458,7 +562,22 @@ function prepareCompletionTurn(
     throw new Error("No user message found in request");
   }
 
-  const conversation = resolveCompletionConversation(context, userIndex);
+  const conversation = resolveCompletionConversation(
+    context,
+    userIndex
+  ) as CompletionConversationState & {
+    cachedToolsHash?: string;
+  };
+  const sendToolsOncePerThread =
+    (input.credentials as { providerSpecificData?: { sendToolsOncePerThread?: boolean } })
+      ?.providerSpecificData?.sendToolsOncePerThread === true;
+  const currentToolsHash = hashTools(input.body.tools);
+  const omitTools =
+    sendToolsOncePerThread &&
+    !conversation.isNewConversation &&
+    Boolean(conversation.cachedToolsHash) &&
+    conversation.cachedToolsHash === currentToolsHash;
+  const payloadBody = omitTools ? { ...input.body, tools: [] } : input.body;
   const rawTurnContent = context.messages[userIndex].content;
   const userContent =
     !conversation.isNewConversation && context.messages[userIndex].role === "tool"
@@ -502,7 +621,9 @@ function prepareCompletionTurn(
       ? "https://claude.ai/new"
       : `https://claude.ai/chat/${encodeURIComponent(conversation.conversationId)}`,
     endpointSuffix: "completion",
-    payload: transformToClaude(input.body, input.model, turnFields),
+    payload: transformToClaude(payloadBody, input.model, turnFields),
+    toolsOmitted: omitTools,
+    ...(currentToolsHash ? { toolsHash: currentToolsHash } : {}),
     binaryImages: extractClaudeWebBinaryImages(
       Array.isArray(input.body.messages) ? input.body.messages : []
     ),
@@ -532,6 +653,7 @@ export function commitClaudeWebTurn(turn: PreparedClaudeWebTurn, assistantText: 
     accountScope: turn.accountScope,
     conversationId: turn.conversationId,
     parentMessageUuid: turn.assistantMessageUuid,
+    ...(turn.toolsHash ? { toolsHash: turn.toolsHash } : {}),
   });
 }
 
@@ -548,10 +670,28 @@ export function invalidateClaudeWebTurn(
       conversationCache.delete(key);
     }
   }
+  const db = getClaudeWebSessionsDb();
+  if (db) {
+    try {
+      db.prepare(
+        "DELETE FROM claude_web_sessions WHERE account_scope = ? AND conversation_id = ?"
+      ).run(turn.accountScope, turn.conversationId);
+    } catch {
+      // Ignore DB cleanup errors
+    }
+  }
 }
 
 export function __resetClaudeWebSessionForTesting(): void {
   conversationCache.clear();
+  const db = getClaudeWebSessionsDb();
+  if (db) {
+    try {
+      db.prepare("DELETE FROM claude_web_sessions").run();
+    } catch {
+      // Ignore DB cleanup errors
+    }
+  }
 }
 
 export function __setClaudeWebSessionNowForTesting(value: number | null): void {

@@ -315,7 +315,7 @@ function withLiveZoneStats(
         savingsPercent: 0,
         techniquesUsed: [...(base?.techniquesUsed ?? [])],
         liveZone: {
-          cacheHit: true,
+          cacheHit: frozenItems > 0,
           frozenItems,
           liveItems,
         },

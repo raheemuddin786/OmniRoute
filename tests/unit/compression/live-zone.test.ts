@@ -309,4 +309,39 @@ describe("cache-aligned live-zone compression", () => {
       assert.equal(editedResult.body.instructions, "edited instructions");
     });
   }
+
+  it("falls back to original body when not compressed and tokens do not shrink", async () => {
+    const first = {
+      instructions: "stable instructions",
+      messages: [
+        { role: "user", content: "turn one" },
+        { role: "assistant", content: "reply one" },
+      ],
+    };
+    const second = {
+      instructions: "stable instructions",
+      messages: [
+        { role: "user", content: "turn one" },
+        { role: "assistant", content: "reply one" },
+        { role: "user", content: "turn two" },
+      ],
+    };
+    const noOpCompress = async (b: Record<string, unknown>) => ({
+      body: { ...b, extraPadding: "adds-tokens-without-compressing" },
+      compressed: false,
+      stats: {
+        originalTokens: 10,
+        compressedTokens: 20,
+        savingsPercent: 0,
+        techniquesUsed: [],
+        mode: "stacked" as const,
+        timestamp: Date.now(),
+      },
+    });
+    await applyLiveZoneCompression(first, options, noOpCompress);
+    const result = await applyLiveZoneCompression(second, options, noOpCompress);
+    assert.equal(result.compressed, false);
+    assert.equal(result.stats?.savingsPercent, 0);
+    assert.deepEqual(result.body, second);
+  });
 });

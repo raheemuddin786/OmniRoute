@@ -1,4 +1,4 @@
-import { isVisionModelId } from "@/shared/constants/visionModels";
+import { isVisionModelId } from "../../../src/shared/constants/visionModels.ts";
 import type { CompressionResult, CompressionMode } from "./types.ts";
 import { createCompressionStats } from "./stats.ts";
 import { isResponsesToolOutputMessage } from "./bodyAdapter.ts";

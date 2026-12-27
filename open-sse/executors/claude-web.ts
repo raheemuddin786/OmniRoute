@@ -572,6 +572,11 @@ export class ClaudeWebExecutor extends BaseExecutor {
       );
     }
 
+    log?.debug?.(
+      "CLAUDE-WEB",
+      `Payload sizes: promptChars=${turn.payload.prompt.length}, toolsChars=${JSON.stringify(turn.payload.tools).length}, toolsCount=${turn.payload.tools.length}, toolsOmitted=${Boolean(turn.toolsOmitted)}`
+    );
+
     const url = makeCompletionUrl(turn, organizationId);
     const clientBuild = await this.resolveClientBuild({
       cookieHeader,

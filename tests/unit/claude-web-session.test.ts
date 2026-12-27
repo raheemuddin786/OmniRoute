@@ -289,4 +289,97 @@ describe("Claude Web conversation sessions", () => {
     );
     assert.equal(leftFollowUp.conversationId, first.conversationId);
   });
+
+  it("sendToolsOncePerThread sends tools on new thread, omits on reused thread with equal hash, and resends when hash changes or setting is off", () => {
+    const tools = [
+      {
+        type: "function",
+        function: {
+          name: "read_file",
+          description: "Read a file",
+          parameters: {
+            type: "object",
+            properties: { path: { type: "string" } },
+            required: ["path"],
+          },
+        },
+      },
+    ];
+    const credsWithFlag = {
+      providerSpecificData: { sendToolsOncePerThread: true },
+    } as unknown as Parameters<typeof prepareClaudeWebTurn>[0]["credentials"];
+
+    const turn1 = prepareClaudeWebTurn(
+      input(
+        { messages: [{ role: "user", content: "turn 1" }], tools },
+        { credentials: credsWithFlag }
+      )
+    );
+    assert.equal(turn1.payload.tools.length, 1);
+    assert.equal(turn1.toolsOmitted, false);
+
+    // Uncommitted turn1: turn2 with same prefix would be a new thread, so tools are sent.
+    commitClaudeWebTurn(turn1, "answer 1");
+
+    const turn2 = prepareClaudeWebTurn(
+      input(
+        {
+          messages: [
+            { role: "user", content: "turn 1" },
+            { role: "assistant", content: "answer 1" },
+            { role: "user", content: "turn 2" },
+          ],
+          tools,
+        },
+        { credentials: credsWithFlag }
+      )
+    );
+    assert.equal(turn2.conversationId, turn1.conversationId);
+    assert.equal(turn2.payload.tools.length, 0);
+    assert.equal(turn2.toolsOmitted, true);
+    commitClaudeWebTurn(turn2, "answer 2");
+
+    // Changed tool hash forces full resend
+    const changedTools = [
+      {
+        type: "function",
+        function: {
+          name: "write_file",
+          description: "Write a file",
+          parameters: { type: "object", properties: { path: { type: "string" } } },
+        },
+      },
+    ];
+    const turn3 = prepareClaudeWebTurn(
+      input(
+        {
+          messages: [
+            { role: "user", content: "turn 1" },
+            { role: "assistant", content: "answer 1" },
+            { role: "user", content: "turn 2" },
+            { role: "assistant", content: "answer 2" },
+            { role: "user", content: "turn 3" },
+          ],
+          tools: changedTools,
+        },
+        { credentials: credsWithFlag }
+      )
+    );
+    assert.equal(turn3.payload.tools.length, 1);
+    assert.equal(turn3.toolsOmitted, false);
+
+    // Setting off (default) always sends tools
+    const turnDefault = prepareClaudeWebTurn(
+      input({
+        messages: [
+          { role: "user", content: "turn 1" },
+          { role: "assistant", content: "answer 1" },
+          { role: "user", content: "turn 2" },
+        ],
+        tools,
+      })
+    );
+    assert.equal(turnDefault.payload.tools.length, 1);
+    assert.equal(turnDefault.toolsOmitted, false);
+  });
 });
