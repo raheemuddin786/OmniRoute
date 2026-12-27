@@ -387,4 +387,28 @@ describe("Claude Web conversation sessions", () => {
     const lite = await import("../../open-sse/services/compression/lite.ts");
     assert.ok(Object.keys(lite).length > 0);
   });
+
+  it("reuses thread even when system message changes between turns (e.g. dynamic memory/skills injection)", () => {
+    const turn1 = prepareClaudeWebTurn(
+      input({
+        messages: [
+          { role: "system", content: "system prompt + memory A" },
+          { role: "user", content: "hello" },
+        ],
+      })
+    );
+    commitClaudeWebTurn(turn1, "hi there");
+
+    const turn2 = prepareClaudeWebTurn(
+      input({
+        messages: [
+          { role: "system", content: "system prompt + memory B" },
+          { role: "user", content: "hello" },
+          { role: "assistant", content: "hi there" },
+          { role: "user", content: "follow up" },
+        ],
+      })
+    );
+    assert.equal(turn2.conversationId, turn1.conversationId);
+  });
 });

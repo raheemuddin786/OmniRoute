@@ -246,6 +246,7 @@ function normalizeMessages(body: Record<string, unknown>): NormalizedMessage[] {
 
 function canonicalizeTranscript(messages: ReadonlyArray<NormalizedMessage>): string {
   return messages
+    .filter(({ role }) => role !== "system")
     .map(
       ({ role, content }) =>
         `${role.length}:${role}${String.fromCharCode(30)}${content.length}:${content}`
