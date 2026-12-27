@@ -573,6 +573,7 @@ function prepareCompletionTurn(
     (input.credentials as { providerSpecificData?: { sendToolsOncePerThread?: boolean } })
       ?.providerSpecificData?.sendToolsOncePerThread === true;
   const currentToolsHash = hashTools(input.body.tools);
+  // [Unknown] pending live test whether claude.ai persists tools across turns when tools: [] is sent.
   const omitTools =
     sendToolsOncePerThread &&
     !conversation.isNewConversation &&
@@ -683,8 +684,80 @@ export function invalidateClaudeWebTurn(
   }
 }
 
+const toolUsageByConversation = new Map<
+  string,
+  { counts: Map<string, number>; expiresAt: number }
+>();
+const globalToolUsage = new Map<string, number>();
+
+function pruneToolUsageCache(currentTime: number): void {
+  for (const [key, entry] of toolUsageByConversation) {
+    if (currentTime >= entry.expiresAt) toolUsageByConversation.delete(key);
+  }
+}
+
+export function recordClaudeWebToolCalls(
+  conversationId: string,
+  toolNames: ReadonlyArray<string>
+): void {
+  if (!conversationId || toolNames.length === 0) return;
+  const currentTime = now();
+  pruneToolUsageCache(currentTime);
+  let entry = toolUsageByConversation.get(conversationId);
+  if (!entry) {
+    while (toolUsageByConversation.size >= CLAUDE_WEB_SESSION_MAX) {
+      const oldestKey = toolUsageByConversation.keys().next().value;
+      if (typeof oldestKey !== "string") break;
+      toolUsageByConversation.delete(oldestKey);
+    }
+    entry = {
+      counts: new Map<string, number>(),
+      expiresAt: currentTime + CLAUDE_WEB_SESSION_TTL_MS,
+    };
+    toolUsageByConversation.set(conversationId, entry);
+  } else {
+    entry.expiresAt = currentTime + CLAUDE_WEB_SESSION_TTL_MS;
+  }
+  for (const name of toolNames) {
+    if (!name) continue;
+    entry.counts.set(name, (entry.counts.get(name) ?? 0) + 1);
+    globalToolUsage.set(name, (globalToolUsage.get(name) ?? 0) + 1);
+  }
+}
+
+export function getClaudeWebToolUsageSummary(
+  conversationId: string,
+  limit = 10
+): Array<{ name: string; count: number }> {
+  const currentTime = now();
+  const entry = toolUsageByConversation.get(conversationId);
+  if (!entry || currentTime >= entry.expiresAt) {
+    if (entry) toolUsageByConversation.delete(conversationId);
+    return [];
+  }
+  return [...entry.counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(([name, count]) => ({ name, count }));
+}
+
+export function getClaudeWebGlobalToolUsageSummary(
+  limit = 10
+): Array<{ name: string; count: number }> {
+  return [...globalToolUsage.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(([name, count]) => ({ name, count }));
+}
+
+export function __clearInMemoryClaudeWebSessionForTesting(): void {
+  conversationCache.clear();
+}
+
 export function __resetClaudeWebSessionForTesting(): void {
   conversationCache.clear();
+  toolUsageByConversation.clear();
+  globalToolUsage.clear();
   const db = getClaudeWebSessionsDb();
   if (db) {
     try {

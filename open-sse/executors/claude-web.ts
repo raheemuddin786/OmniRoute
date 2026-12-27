@@ -41,6 +41,9 @@ import {
 import { uploadClaudeWebImage } from "./claude-web/attachments.ts";
 import {
   commitClaudeWebTurn,
+  getClaudeWebGlobalToolUsageSummary,
+  getClaudeWebToolUsageSummary,
+  recordClaudeWebToolCalls,
   invalidateClaudeWebTurn,
   prepareClaudeWebTurn,
   type PreparedClaudeWebTurn,
@@ -688,7 +691,19 @@ export class ClaudeWebExecutor extends BaseExecutor {
         model,
         stream,
         responseMetadata: turn.responseMetadata,
-        onComplete: ({ assistantText }) => commitClaudeWebTurn(turn, assistantText),
+        onToolCall: (toolName) => {
+          recordClaudeWebToolCalls(turn.conversationId, [toolName]);
+        },
+        onComplete: ({ assistantText }) => {
+          commitClaudeWebTurn(turn, assistantText);
+          const threadTop = getClaudeWebToolUsageSummary(turn.conversationId, 5);
+          if (threadTop.length > 0) {
+            log?.debug?.(
+              "CLAUDE-WEB",
+              `Tool usage: thread=${JSON.stringify(threadTop)} global=${JSON.stringify(getClaudeWebGlobalToolUsageSummary(5))}`
+            );
+          }
+        },
         onFailure: () => invalidateClaudeWebTurn(turn),
         log,
       });

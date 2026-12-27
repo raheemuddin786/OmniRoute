@@ -9,6 +9,7 @@ export interface ClaudeWebStreamOptions {
   stream: boolean;
   responseMetadata: Record<string, string>;
   onComplete(result: { assistantText: string; stopReason: string }): void;
+  onToolCall?(toolName: string): void;
   onFailure(): void;
   log?: ExecutorLog | null;
   /**
@@ -633,6 +634,7 @@ async function createBufferedResponse(
       if (event.kind === "content") assistantText += event.text;
       if (event.kind === "reasoning") reasoningText += event.text;
       if (event.kind === "tool_call") {
+        if (event.name) options.onToolCall?.(event.name);
         toolCalls.push({ id: event.id, name: event.name, input: event.input });
       }
       if (event.kind === "metadata") {
@@ -765,6 +767,7 @@ async function queueSemanticEvent(
     return;
   }
   if (event.kind === "tool_call") {
+    if (event.name) options.onToolCall?.(event.name);
     state.pendingChunks.push(
       encodeStreamEvent(
         state,

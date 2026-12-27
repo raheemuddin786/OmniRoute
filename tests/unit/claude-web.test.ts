@@ -350,3 +350,40 @@ test("S: extractClaudeWebBinaryImages rejects empty base64", async () => {
   ]);
   assert.equal(images.length, 0);
 });
+
+test("T: createClaudeWebResponse invokes onToolCall for each parsed tool_use block", async () => {
+  const { createClaudeWebResponse } = await import("../../open-sse/executors/claude-web/stream.ts");
+  const sseBody = [
+    'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4-5"}}\n\n',
+    'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"Read","input":{}}}\n\n',
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"path\\":\\"a.ts\\"}"}}\n\n',
+    'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+    'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_2","name":"Grep","input":{}}}\n\n',
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"pattern\\":\\"foo\\"}"}}\n\n',
+    'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
+    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}\n\n',
+    'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+  ].join("");
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode(sseBody));
+      controller.close();
+    },
+  });
+  const called: string[] = [];
+  const res = await createClaudeWebResponse(body, {
+    model: "claude-sonnet-4-5",
+    stream: true,
+    responseMetadata: {
+      operation: "completion",
+      conversation_id: "c1",
+      assistant_message_uuid: "a1",
+    },
+    onComplete: () => {},
+    onFailure: () => {},
+    onToolCall: (name) => called.push(name),
+  });
+  await res.text();
+  assert.deepEqual(called, ["Read", "Grep"]);
+});

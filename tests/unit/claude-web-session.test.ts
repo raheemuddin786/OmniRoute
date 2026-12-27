@@ -411,4 +411,53 @@ describe("Claude Web conversation sessions", () => {
     );
     assert.equal(turn2.conversationId, turn1.conversationId);
   });
+
+  it("records per-thread tool call counts without arguments or content", async () => {
+    const { recordClaudeWebToolCalls, getClaudeWebToolUsageSummary } =
+      await import("../../open-sse/executors/claude-web/session.ts");
+    recordClaudeWebToolCalls("conv-1", ["Read", "Grep", "Read", "Edit"]);
+    recordClaudeWebToolCalls("conv-1", ["Read"]);
+    assert.deepEqual(getClaudeWebToolUsageSummary("conv-1"), [
+      { name: "Read", count: 3 },
+      { name: "Grep", count: 1 },
+      { name: "Edit", count: 1 },
+    ]);
+    assert.deepEqual(getClaudeWebToolUsageSummary("conv-missing"), []);
+  });
+
+  it("reads persisted toolsHash from SQLite after in-memory cache clear and sets toolsOmitted=true", async () => {
+    const { __clearInMemoryClaudeWebSessionForTesting } =
+      await import("../../open-sse/executors/claude-web/session.ts");
+    const tools = [
+      { type: "function", function: { name: "Read", parameters: { type: "object" } } },
+    ];
+    const creds = {
+      providerSpecificData: { sendToolsOncePerThread: true },
+    } as unknown as Parameters<typeof prepareClaudeWebTurn>[0]["credentials"];
+
+    const turn1 = prepareClaudeWebTurn(
+      input({ messages: [{ role: "user", content: "turn 1" }], tools }, { credentials: creds })
+    );
+    commitClaudeWebTurn(turn1, "answer 1");
+
+    // Simulate process restart: clear in-memory Map only, keep SQLite claude_web_sessions
+    __clearInMemoryClaudeWebSessionForTesting();
+
+    const turn2 = prepareClaudeWebTurn(
+      input(
+        {
+          messages: [
+            { role: "user", content: "turn 1" },
+            { role: "assistant", content: "answer 1" },
+            { role: "user", content: "turn 2" },
+          ],
+          tools,
+        },
+        { credentials: creds }
+      )
+    );
+    assert.equal(turn2.conversationId, turn1.conversationId);
+    assert.equal(turn2.toolsOmitted, true);
+    assert.equal(turn2.payload.tools.length, 0);
+  });
 });
