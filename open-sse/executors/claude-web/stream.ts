@@ -334,6 +334,9 @@ function handleContentBlockDelta(
     }
     return null;
   }
+  if (delta.type === "tool_use_block_update_delta" && block === "tool_use") {
+    return null;
+  }
   return protocolFailure(
     state,
     `Content delta type does not match its block (delta=${String(delta.type)}, block=${block})`
