@@ -34,14 +34,19 @@ export interface RefreshWithRetryOptions extends TokenRefreshBreakerOptions {
   signal?: AbortSignal | null;
 }
 
-function resolveBreakerOptions(options?: TokenRefreshBreakerOptions): {
+function resolveBreakerOptions(
+  options?: TokenRefreshBreakerOptions,
+  provider?: string
+): {
   scope: TokenRefreshBreakerScope;
   failureThreshold: number;
   cooldownMs: number;
 } {
   const raw = options ?? {};
+  const defaultScope: TokenRefreshBreakerScope =
+    provider === "claude-web" && raw.connectionId ? "connection" : "provider";
   return {
-    scope: raw.scope === "connection" ? "connection" : "provider",
+    scope: raw.scope === "connection" || raw.scope === "provider" ? raw.scope : defaultScope,
     failureThreshold:
       typeof raw.failureThreshold === "number" &&
       Number.isFinite(raw.failureThreshold) &&
@@ -121,7 +126,7 @@ function jitteredRetryDelayMs(baseMs: number, accountId: string, attempt: number
  * Check if a provider is circuit-breaker blocked.
  */
 export function isProviderBlocked(provider: string, options?: TokenRefreshBreakerOptions): boolean {
-  const { scope } = resolveBreakerOptions(options);
+  const { scope } = resolveBreakerOptions(options, provider);
   const key = breakerKey(provider, options?.connectionId, scope);
   const state = _circuitBreaker[key];
   if (!state) return false;
@@ -206,14 +211,14 @@ export function recordRefreshFailure(
   options?: TokenRefreshBreakerOptions,
   log: RefreshLoggerLike | null = null
 ) {
-  const effective = resolveBreakerOptions(options);
+  const effective = resolveBreakerOptions(options, provider);
   const key = breakerKey(provider, options?.connectionId, effective.scope);
   recordFailure(key, effective.failureThreshold, effective.cooldownMs, log);
 }
 
 /** Reset the breaker key for `provider` after a successful refresh. */
 export function recordRefreshSuccess(provider: string, options?: TokenRefreshBreakerOptions) {
-  const { scope } = resolveBreakerOptions(options);
+  const { scope } = resolveBreakerOptions(options, provider);
   recordSuccess(breakerKey(provider, options?.connectionId, scope));
 }
 
@@ -309,7 +314,7 @@ export async function refreshWithRetry(
   const signal = options?.signal ?? null;
   if (signal?.aborted) return null;
   if (isPassiveCodex(provider)) return refreshPassiveCodex(refreshFn, signal);
-  const effective = resolveBreakerOptions(options);
+  const effective = resolveBreakerOptions(options, provider);
   const key = breakerKey(provider, options?.connectionId, effective.scope);
   // Circuit breaker check
   if (isProviderBlocked(provider, options)) {
