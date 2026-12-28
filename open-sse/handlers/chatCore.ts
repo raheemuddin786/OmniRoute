@@ -3337,6 +3337,12 @@ async function handleChatCoreInner({
     : null;
 
   const toolDisclosure = resolveToolDisclosureConfig(settings);
+  if (toolDisclosure) {
+    log?.info?.(
+      "CONTEXT",
+      `toolDisclosure active: maxTools=${toolDisclosure.maxTools} (incoming tools=${Array.isArray(body.tools) ? body.tools.length : 0})`
+    );
+  }
   const cachePrincipalId = apiKeyInfo?.id ? String(apiKeyInfo.id) : null;
   const executeProviderRequestDeps = {
     isOpenAIResponsesStoreEnabled,

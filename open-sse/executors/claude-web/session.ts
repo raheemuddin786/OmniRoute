@@ -390,10 +390,21 @@ function escapeXml(value: string): string {
     .replaceAll("'", "&apos;");
 }
 
+const MAX_RECOVERY_MESSAGES = Math.max(
+  1,
+  Number(process.env.OMNIROUTE_CLAUDE_WEB_MAX_RECOVERY_MESSAGES) || 12
+);
+const MAX_THREAD_MESSAGES_BEFORE_ROTATE = Math.max(
+  2,
+  Number(process.env.OMNIROUTE_CLAUDE_WEB_MAX_THREAD_MESSAGES) || 20
+);
+
 function buildRecoveryPrompt(messages: ReadonlyArray<NormalizedMessage>): string {
-  const blocks = messages.map(({ role, content }, index) => {
+  const recentMessages =
+    messages.length > MAX_RECOVERY_MESSAGES ? messages.slice(-MAX_RECOVERY_MESSAGES) : messages;
+  const blocks = recentMessages.map(({ role, content }, index) => {
     const normalizedContent =
-      index < messages.length - 1
+      index < recentMessages.length - 1
         ? content.replace(/\[image attached(?:: [^\]]+)?\]/g, "[earlier image, not available]")
         : content;
     return `<message role="${escapeXml(role)}">\n${escapeXml(normalizedContent)}\n</message>`;
@@ -532,8 +543,16 @@ function resolveCompletionConversation(
   const cached = lookupCache(lookupKey);
   const cacheMatchesExplicitConversation =
     !context.explicitConversationId || cached?.conversationId === context.explicitConversationId;
-  const cachedParent = cacheMatchesExplicitConversation ? cached?.parentMessageUuid : undefined;
-  const conversationId = context.explicitConversationId ?? cached?.conversationId ?? randomUUID();
+  const shouldRotateThread =
+    !context.explicitConversationId &&
+    !context.explicitParentMessageUuid &&
+    userIndex >= MAX_THREAD_MESSAGES_BEFORE_ROTATE &&
+    userIndex % MAX_THREAD_MESSAGES_BEFORE_ROTATE === 0;
+  const cachedParent =
+    cacheMatchesExplicitConversation && !shouldRotateThread ? cached?.parentMessageUuid : undefined;
+  const conversationId =
+    context.explicitConversationId ??
+    (shouldRotateThread ? randomUUID() : (cached?.conversationId ?? randomUUID()));
   const parentMessageUuid = context.explicitParentMessageUuid ?? cachedParent;
 
   if (

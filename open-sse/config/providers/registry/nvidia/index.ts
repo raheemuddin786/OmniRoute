@@ -1,4 +1,6 @@
 import type { RegistryEntry } from "../../shared.ts";
+const FETCH_TIMEOUT_MS =
+  (typeof process !== "undefined" && Number(process.env?.FETCH_TIMEOUT_MS)) || 110_000;
 
 export const nvidiaProvider: RegistryEntry = {
   id: "nvidia",
@@ -9,6 +11,7 @@ export const nvidiaProvider: RegistryEntry = {
   authType: "apikey",
   authHeader: "bearer",
   toolNameMaxLength: 64,
+  fetchStartTimeoutCapMs: FETCH_TIMEOUT_MS,
   // #6773: NVIDIA multiplexes models from multiple upstream vendors
   // (moonshotai/, deepseek-ai/, nvidia/, meta/, poolside/, google/, openai/)
   // behind ONE connection — mark it passthrough
