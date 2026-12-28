@@ -460,4 +460,28 @@ describe("Claude Web conversation sessions", () => {
     assert.equal(turn2.toolsOmitted, true);
     assert.equal(turn2.payload.tools.length, 0);
   });
+
+  it("stripMcpTools removes mcp__* tools while keeping core tools when enabled", () => {
+    const tools = [
+      { type: "function", function: { name: "Read", parameters: { type: "object" } } },
+      {
+        type: "function",
+        function: { name: "mcp__cowork__db_get", parameters: { type: "object" } },
+      },
+    ];
+    const creds = {
+      providerSpecificData: { stripMcpTools: true },
+    } as unknown as Parameters<typeof prepareClaudeWebTurn>[0]["credentials"];
+
+    const stripped = prepareClaudeWebTurn(
+      input({ messages: [{ role: "user", content: "hello" }], tools }, { credentials: creds })
+    );
+    assert.equal(stripped.payload.tools.length, 1);
+    assert.equal(stripped.payload.tools[0].name, "Read");
+
+    const unstripped = prepareClaudeWebTurn(
+      input({ messages: [{ role: "user", content: "hello" }], tools })
+    );
+    assert.equal(unstripped.payload.tools.length, 2);
+  });
 });

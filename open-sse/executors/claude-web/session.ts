@@ -572,14 +572,34 @@ function prepareCompletionTurn(
   const sendToolsOncePerThread =
     (input.credentials as { providerSpecificData?: { sendToolsOncePerThread?: boolean } })
       ?.providerSpecificData?.sendToolsOncePerThread === true;
-  const currentToolsHash = hashTools(input.body.tools);
+  const stripMcpTools =
+    (input.credentials as { providerSpecificData?: { stripMcpTools?: boolean } })
+      ?.providerSpecificData?.stripMcpTools === true;
+  const baseTools =
+    stripMcpTools && Array.isArray(input.body.tools)
+      ? input.body.tools.filter((t) => {
+          const rec = t as { name?: unknown; function?: { name?: unknown } } | null;
+          const toolName =
+            typeof rec?.function?.name === "string"
+              ? rec.function.name
+              : typeof rec?.name === "string"
+                ? rec.name
+                : "";
+          return !toolName.startsWith("mcp__");
+        })
+      : input.body.tools;
+  const currentToolsHash = hashTools(baseTools);
   // [Unknown] pending live test whether claude.ai persists tools across turns when tools: [] is sent.
   const omitTools =
     sendToolsOncePerThread &&
     !conversation.isNewConversation &&
     Boolean(conversation.cachedToolsHash) &&
     conversation.cachedToolsHash === currentToolsHash;
-  const payloadBody = omitTools ? { ...input.body, tools: [] } : input.body;
+  const payloadBody = omitTools
+    ? { ...input.body, tools: [] }
+    : stripMcpTools
+      ? { ...input.body, tools: baseTools }
+      : input.body;
   const rawTurnContent = context.messages[userIndex].content;
   const userContent =
     !conversation.isNewConversation && context.messages[userIndex].role === "tool"

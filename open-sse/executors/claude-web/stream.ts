@@ -320,6 +320,12 @@ function handleContentBlockDelta(
   if (delta.type === "thinking_summary_delta" && block === "thinking") {
     return { kind: "reasoning", text: thinkingSummaryText(delta) };
   }
+  if (delta.type === "signature_delta" && block === "thinking") {
+    return null;
+  }
+  if (delta.type === "citations_delta" && block === "text") {
+    return null;
+  }
   if (delta.type === "input_json_delta" && block === "tool_use") {
     const toolBlock = state.toolBlocks.get(index);
     if (!toolBlock) protocolFailure(state, "input_json_delta has no tool block state");
@@ -328,7 +334,10 @@ function handleContentBlockDelta(
     }
     return null;
   }
-  return protocolFailure(state, "Content delta type does not match its block");
+  return protocolFailure(
+    state,
+    `Content delta type does not match its block (delta=${String(delta.type)}, block=${block})`
+  );
 }
 
 function handleContentBlockStop(
@@ -683,9 +692,11 @@ async function createBufferedResponse(
       }
     );
   } catch (error) {
+    const detail =
+      error instanceof ClaudeWebProtocolError ? error.message : sanitizeErrorMessage(error);
     options.log?.error?.(
       "CLAUDE-WEB-STREAM",
-      `Claude Web stream protocol validation failed: ${sanitizeErrorMessage(error)}`
+      `Claude Web stream protocol validation failed: ${detail}`
     );
     notifyFailure(options);
     return new Response(JSON.stringify(protocolErrorBody()), {
@@ -823,9 +834,11 @@ function queueStreamFailure(
   options: ClaudeWebStreamOptions,
   error: unknown
 ): void {
+  const detail =
+    error instanceof ClaudeWebProtocolError ? error.message : sanitizeErrorMessage(error);
   options.log?.error?.(
     "CLAUDE-WEB-STREAM",
-    `Claude Web stream protocol validation failed: ${sanitizeErrorMessage(error)}`
+    `Claude Web stream protocol validation failed: ${detail}`
   );
   failStreamOnce(state, options);
   state.pendingChunks.push(encodeStreamEvent(state, protocolErrorBody()));

@@ -282,6 +282,48 @@ describe("Claude Web strict stream protocol", () => {
     assert.equal(failures, 0);
   });
 
+  it("ignores signature_delta on thinking blocks and citations_delta on text blocks", async () => {
+    const events = [
+      { type: "message_start" },
+      { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "hmm" } },
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "signature_delta", signature: "sig-123" },
+      },
+      { type: "content_block_stop", index: 0 },
+      { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "answer" } },
+      {
+        type: "content_block_delta",
+        index: 1,
+        delta: { type: "citations_delta", citation: { type: "char_location" } },
+      },
+      { type: "content_block_stop", index: 1 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" } },
+      { type: "message_stop" },
+    ];
+    let failures = 0;
+    const response = await createClaudeWebResponse(byteStream(frames(events)), {
+      model: "claude-sonnet-5",
+      stream: false,
+      responseMetadata: { assistant_message_uuid: "assistant-test" },
+      onComplete: () => {},
+      onFailure: () => {
+        failures += 1;
+      },
+    });
+
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as {
+      choices: Array<{ message: { content: string; reasoning_content?: string } }>;
+    };
+    assert.equal(body.choices[0].message.reasoning_content, "hmm");
+    assert.equal(body.choices[0].message.content, "answer");
+    assert.equal(failures, 0);
+  });
+
   it("fails closed for malformed, unordered, upstream error, and premature EOF", async () => {
     const badStreams = [
       'data: {"type":\n\n',
