@@ -178,3 +178,141 @@ test("runTaskDag respects parent cancellation signal", async () => {
 
   assert.equal(res.status, "cancelled");
 });
+
+test("selectToolsAndContext enforces strict token budget boundaries and tag matching", () => {
+  const task: TaskNode = {
+    id: "t-budget",
+    title: "Budget check",
+    intent: "code",
+    prompt: "Check budget",
+    dependencies: [],
+    requiredTools: [],
+    timeoutMs: 1000,
+    maxRetries: 0,
+    preferredModel: "smart-auto-decision",
+  };
+
+  // read_file (100) + run_test (100) = 200 tokens
+  // Exact boundary: 200 + 100 = 300 (fits), 300 + 1 = 301 (exceeds 300)
+  const exactFit = selectToolsAndContext(
+    task,
+    TOOLS,
+    [
+      { id: "fit", text: "a".repeat(400), tags: ["code"] }, // 100 tokens
+      { id: "over", text: "b".repeat(4), tags: ["code"] }, // 1 token -> 301 > 300
+      { id: "untagged", text: "c".repeat(40) }, // 10 tokens -> would fit if over hadn't, wait: 200+100+10=310 > 300
+    ],
+    300
+  );
+  assert.equal(exactFit.contextSlices.length, 1);
+  assert.equal(exactFit.estimatedTokens, 300);
+
+  // When tools alone exhaust the budget, zero context slices are selected
+  const exhausted = selectToolsAndContext(task, TOOLS, [{ id: "any", text: "x" }], 150);
+  assert.equal(exhausted.contextSlices.length, 0);
+  assert.equal(exhausted.estimatedTokens, 200);
+
+  // Zero budget with no matching tools
+  const zeroBudget = selectToolsAndContext(
+    { ...task, intent: "unknown" },
+    TOOLS,
+    [{ id: "any", text: "x" }],
+    0
+  );
+  assert.equal(zeroBudget.tools.length, 0);
+  assert.equal(zeroBudget.contextSlices.length, 0);
+  assert.equal(zeroBudget.estimatedTokens, 0);
+});
+
+test("runTaskDag records timed_out when slow tool exhausts watchdog without recovery", async () => {
+  const store = new InMemoryCheckpointStore();
+  const res = await runTaskDag({
+    runId: "run-timeout-exhaust",
+    tasks: [
+      {
+        id: "slow-task",
+        title: "Slow Task",
+        intent: "code",
+        prompt: "Hang",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 30,
+        maxRetries: 0,
+        preferredModel: "tier-1",
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: store,
+    executor: async ({ signal }) => {
+      await new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+      return { ok: true, content: "unreachable", modelUsed: "tier-1" };
+    },
+  });
+
+  assert.equal(res.status, "partial");
+  assert.equal(res.checkpoints["slow-task"]?.status, "timed_out");
+  assert.equal(res.checkpoints["slow-task"]?.modelUsed, "tier-1");
+});
+
+test("runTaskDag propagates mid-flight parent cancellation to slow tool and halts dependent tasks", async () => {
+  const controller = new AbortController();
+  const store = new InMemoryCheckpointStore();
+  const executed: string[] = [];
+  let childSignalAborted = false;
+
+  const res = await runTaskDag({
+    runId: "run-midflight-cancel",
+    tasks: [
+      {
+        id: "t1",
+        title: "Slow Root",
+        intent: "code",
+        prompt: "Work",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 1,
+        preferredModel: "tier-1",
+        fallbackModel: "tier-3",
+      },
+      {
+        id: "t2",
+        title: "Dependent",
+        intent: "code",
+        prompt: "After t1",
+        dependencies: ["t1"],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 0,
+        preferredModel: "tier-1",
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: store,
+    signal: controller.signal,
+    executor: async ({ task, signal }) => {
+      executed.push(task.id);
+      setTimeout(() => controller.abort(), 20);
+      await new Promise((_, reject) => {
+        signal.addEventListener(
+          "abort",
+          () => {
+            childSignalAborted = true;
+            reject(new Error("parent_cancelled"));
+          },
+          { once: true }
+        );
+      });
+      return { ok: true, content: "unreachable", modelUsed: "tier-1" };
+    },
+  });
+
+  assert.equal(childSignalAborted, true);
+  assert.equal(res.status, "cancelled");
+  assert.deepEqual(executed, ["t1"]);
+  assert.equal(res.checkpoints["t2"], undefined);
+});

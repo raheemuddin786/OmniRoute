@@ -138,6 +138,9 @@ async function executeTaskWithWatchdog(params: {
   let attempt = 0;
 
   while (attempt <= task.maxRetries) {
+    if (parentSignal?.aborted) {
+      break;
+    }
     const controller = new AbortController();
     const onParentAbort = () => controller.abort();
     parentSignal?.addEventListener("abort", onParentAbort, { once: true });
@@ -163,6 +166,10 @@ async function executeTaskWithWatchdog(params: {
     } finally {
       clearTimeout(timer);
       parentSignal?.removeEventListener("abort", onParentAbort);
+    }
+
+    if (parentSignal?.aborted) {
+      break;
     }
 
     const decision = inspectAndAdapt(
