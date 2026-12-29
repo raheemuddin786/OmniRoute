@@ -1,3 +1,4 @@
+import { DEFAULT_ORCHESTRATOR_MODEL } from "@omniroute/open-sse/config/constants.ts";
 import { TaskNodeSchema, ToolSpecSchema, type TaskNode, type ToolSpec } from "./types.ts";
 
 export interface RawChatMessage {
@@ -143,7 +144,12 @@ export function extractContextChunks(
  * Converts chat `messages[]` + `tools[]` into an ordered `TaskNode[]` DAG.
  */
 export function planDag(input: DagPlannerInput): TaskNode[] {
-  const { messages, tools = [], preferredModel = "smart-auto-decision", fallbackModel } = input;
+  const {
+    messages,
+    tools = [],
+    preferredModel = DEFAULT_ORCHESTRATOR_MODEL,
+    fallbackModel,
+  } = input;
   const toolSpecs = extractToolSpecs(tools);
 
   let userPrompt = "";

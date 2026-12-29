@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { DEFAULT_ORCHESTRATOR_MODEL } from "../../open-sse/config/constants.ts";
 import {
   FileCheckpointStore,
   InMemoryCheckpointStore,
@@ -29,7 +30,7 @@ test("selectToolsAndContext filters by intent, requiredTools, and token budget",
     requiredTools: ["web_search"],
     timeoutMs: 5000,
     maxRetries: 1,
-    preferredModel: "smart-auto-decision",
+    preferredModel: DEFAULT_ORCHESTRATOR_MODEL,
   };
 
   const payload = selectToolsAndContext(
@@ -100,7 +101,7 @@ test("runTaskDag executes parallel tasks, handles watchdog timeout + model escal
         requiredTools: ["read_file"],
         timeoutMs: 200,
         maxRetries: 1,
-        preferredModel: "smart-auto-decision",
+        preferredModel: DEFAULT_ORCHESTRATOR_MODEL,
       },
     ];
 
@@ -145,7 +146,7 @@ test("runTaskDag executes parallel tasks, handles watchdog timeout + model escal
     });
 
     assert.equal(res2.status, "completed");
-    assert.deepEqual(executed, ["impl:smart-auto-decision"]);
+    assert.deepEqual(executed, [`impl:${DEFAULT_ORCHESTRATOR_MODEL}`]);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
@@ -166,7 +167,7 @@ test("runTaskDag respects parent cancellation signal", async () => {
         requiredTools: [],
         timeoutMs: 1000,
         maxRetries: 0,
-        preferredModel: "smart-auto-decision",
+        preferredModel: DEFAULT_ORCHESTRATOR_MODEL,
       },
     ],
     availableTools: [],
@@ -189,7 +190,7 @@ test("selectToolsAndContext enforces strict token budget boundaries and tag matc
     requiredTools: [],
     timeoutMs: 1000,
     maxRetries: 0,
-    preferredModel: "smart-auto-decision",
+    preferredModel: DEFAULT_ORCHESTRATOR_MODEL,
   };
 
   // read_file (100) + run_test (100) = 200 tokens

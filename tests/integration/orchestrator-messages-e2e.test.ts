@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DEFAULT_ORCHESTRATOR_MODEL } from "../../open-sse/config/constants.ts";
 
 const { POST } = await import("../../src/app/api/v1/messages/route.ts");
 
@@ -10,7 +11,7 @@ test("POST /v1/messages does not hardcode smart-auto-decision and routes through
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      model: "smart-auto-decision",
+      model: DEFAULT_ORCHESTRATOR_MODEL,
       max_tokens: 128,
       stream: false,
       system: "You are a helpful assistant.",

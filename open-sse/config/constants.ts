@@ -36,6 +36,9 @@ export const RESPONSES_DEFERRED_COMPLETION_GRACE_MS = 3000;
 // immediate-fail behavior.
 export const STREAM_DISCONNECT_GRACE_PERIOD_MS = upstreamTimeouts.streamDisconnectGracePeriodMs;
 
+// Default model identifier used by the orchestrator when no target model is specified.
+export const DEFAULT_ORCHESTRATOR_MODEL = "smart-auto-decision";
+
 // Hard cap for a connected upstream stream. This timer never resets on
 // upstream byte activity and is independent of REQUEST_TIMEOUT_MS. Left unset,
 // a target that declares a longer budget raises its own cap above the default
