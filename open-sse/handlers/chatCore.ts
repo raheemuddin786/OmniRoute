@@ -3338,7 +3338,7 @@ async function handleChatCoreInner({
 
   const toolDisclosure = resolveToolDisclosureConfig(settings);
   if (toolDisclosure) {
-    log?.info?.(
+    log?.debug?.(
       "CONTEXT",
       `toolDisclosure active: maxTools=${toolDisclosure.maxTools} (incoming tools=${Array.isArray(body.tools) ? body.tools.length : 0})`
     );

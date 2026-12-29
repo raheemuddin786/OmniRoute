@@ -390,18 +390,51 @@ function escapeXml(value: string): string {
     .replaceAll("'", "&apos;");
 }
 
-const MAX_RECOVERY_MESSAGES = Math.max(
-  1,
-  Number(process.env.OMNIROUTE_CLAUDE_WEB_MAX_RECOVERY_MESSAGES) || 12
-);
-const MAX_THREAD_MESSAGES_BEFORE_ROTATE = Math.max(
-  2,
-  Number(process.env.OMNIROUTE_CLAUDE_WEB_MAX_THREAD_MESSAGES) || 20
-);
+function parsePositiveIntEnv(
+  raw: string | undefined,
+  defaultValue: number,
+  minValue: number
+): number {
+  if (!raw || !raw.trim()) return defaultValue;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return defaultValue;
+  return Math.max(minValue, Math.floor(parsed));
+}
+
+function resolveMaxRecoveryMessages(): number {
+  return parsePositiveIntEnv(process.env.OMNIROUTE_CLAUDE_WEB_MAX_RECOVERY_MESSAGES, 12, 1);
+}
+
+function resolveMaxThreadMessagesBeforeRotate(): number {
+  return parsePositiveIntEnv(process.env.OMNIROUTE_CLAUDE_WEB_MAX_THREAD_MESSAGES, 20, 2);
+}
 
 function buildRecoveryPrompt(messages: ReadonlyArray<NormalizedMessage>): string {
-  const recentMessages =
-    messages.length > MAX_RECOVERY_MESSAGES ? messages.slice(-MAX_RECOVERY_MESSAGES) : messages;
+  const maxMessages = resolveMaxRecoveryMessages();
+  let recentMessages: ReadonlyArray<NormalizedMessage>;
+  if (messages.length > maxMessages) {
+    const selectedIndices = new Set<number>();
+    const firstSystemIndex = messages.findIndex((m) => m.role === "system");
+    if (firstSystemIndex >= 0) selectedIndices.add(firstSystemIndex);
+    const firstUserIndex = messages.findIndex((m) => m.role === "user");
+    if (firstUserIndex >= 0) selectedIndices.add(firstUserIndex);
+
+    const remainingSlots = Math.max(0, maxMessages - selectedIndices.size);
+    const tailStart = Math.max(0, messages.length - remainingSlots);
+    for (let i = tailStart; i < messages.length; i++) {
+      selectedIndices.add(i);
+    }
+
+    recentMessages = Array.from(selectedIndices)
+      .sort((a, b) => a - b)
+      .map((i) => messages[i]);
+    const droppedCount = messages.length - recentMessages.length;
+    if (droppedCount > 0) {
+      console.debug(`[claude-web] buildRecoveryPrompt dropped ${droppedCount} older messages`);
+    }
+  } else {
+    recentMessages = messages;
+  }
   const blocks = recentMessages.map(({ role, content }, index) => {
     const normalizedContent =
       index < recentMessages.length - 1
@@ -543,11 +576,17 @@ function resolveCompletionConversation(
   const cached = lookupCache(lookupKey);
   const cacheMatchesExplicitConversation =
     !context.explicitConversationId || cached?.conversationId === context.explicitConversationId;
+  const maxThreadMessages = resolveMaxThreadMessagesBeforeRotate();
+  const isUserTurn = context.messages[userIndex]?.role === "user";
+  const userTurnCount = isUserTurn
+    ? context.messages.slice(0, userIndex + 1).filter((m) => m.role === "user").length
+    : 0;
   const shouldRotateThread =
     !context.explicitConversationId &&
     !context.explicitParentMessageUuid &&
-    userIndex >= MAX_THREAD_MESSAGES_BEFORE_ROTATE &&
-    userIndex % MAX_THREAD_MESSAGES_BEFORE_ROTATE === 0;
+    isUserTurn &&
+    userTurnCount >= maxThreadMessages &&
+    userTurnCount % maxThreadMessages === 0;
   const cachedParent =
     cacheMatchesExplicitConversation && !shouldRotateThread ? cached?.parentMessageUuid : undefined;
   const conversationId =

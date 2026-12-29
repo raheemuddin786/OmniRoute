@@ -1,6 +1,7 @@
 import type { RegistryEntry } from "../../shared.ts";
-const FETCH_TIMEOUT_MS =
-  (typeof process !== "undefined" && Number(process.env?.FETCH_TIMEOUT_MS)) || 110_000;
+import { getUpstreamTimeoutConfig } from "@/shared/utils/runtimeTimeouts";
+
+const FETCH_TIMEOUT_MS = getUpstreamTimeoutConfig(process.env).fetchTimeoutMs;
 
 export const nvidiaProvider: RegistryEntry = {
   id: "nvidia",
