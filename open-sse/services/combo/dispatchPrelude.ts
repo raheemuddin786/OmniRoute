@@ -79,6 +79,10 @@ import {
 import { isTrustedEmptyTurn } from "./emptyTurnTrust.ts";
 import { AGENTIC_STALL_COMBO_REASON, isAgenticStallComboAttempt } from "./agenticStallFailover.ts";
 import { getStrategyTraits } from "./strategyRegistry.ts";
+import {
+  expandProviderWildcardsInCombo,
+  expandProviderWildcardsInCollection,
+} from "./providerWildcard.ts";
 import type {
   ComboCollectionLike,
   ComboLike,
@@ -1330,15 +1334,26 @@ export async function tryOrchestrateDispatch(
 
   if (getStrategyTraits(strategy).dispatchPrelude !== "orchestrate") return null;
 
+  const expandedCombo = await expandProviderWildcardsInCombo(combo);
+  const expandedAllCombos = allCombos
+    ? Array.isArray(allCombos)
+      ? await expandProviderWildcardsInCollection(allCombos as ComboLike[])
+      : {
+          ...allCombos,
+          combos: await expandProviderWildcardsInCollection(
+            (allCombos as { combos?: ComboLike[] }).combos || []
+          ),
+        }
+    : allCombos;
+
   const resolvedTargets = resolveComboTargets(
-    combo,
-    allCombos,
+    expandedCombo,
+    expandedAllCombos,
     clampComboDepth(config.maxComboDepth),
     hiddenModelsByProvider
   );
 
-  const preferredModel =
-    resolvedTargets[0]?.modelStr || combo?.strategy || DEFAULT_ORCHESTRATOR_STRATEGY;
+  const preferredModel = resolvedTargets[0]?.modelStr || DEFAULT_ORCHESTRATOR_STRATEGY;
   const fallbackModel = resolvedTargets[1]?.modelStr;
 
   const messages = Array.isArray(body.messages) ? (body.messages as RawChatMessage[]) : [];
