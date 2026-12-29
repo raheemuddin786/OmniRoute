@@ -1,0 +1,184 @@
+import { TaskNodeSchema, ToolSpecSchema, type TaskNode, type ToolSpec } from "./types.ts";
+
+export interface RawChatMessage {
+  role?: string;
+  content?: unknown;
+}
+
+export interface RawToolDefinition {
+  type?: string;
+  function?: {
+    name?: string;
+    description?: string;
+  };
+  name?: string;
+  description?: string;
+  tags?: string[];
+  estimatedTokens?: number;
+}
+
+export interface DagPlannerInput {
+  messages: RawChatMessage[];
+  tools?: RawToolDefinition[];
+  preferredModel?: string;
+  fallbackModel?: string;
+}
+
+function extractTextContent(content: unknown): string {
+  if (typeof content === "string") return content.trim();
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === "string") return part;
+        if (part && typeof part === "object" && "text" in part && typeof part.text === "string") {
+          return part.text;
+        }
+        return "";
+      })
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+  }
+  return "";
+}
+
+function inferIntent(text: string): TaskNode["intent"] {
+  const lower = text.toLowerCase();
+  if (/\b(code|implement|refactor|fix|debug|function|typescript|python|sql|test)\b/.test(lower)) {
+    return "code";
+  }
+  if (/\b(search|find|lookup|research|investigate|fetch|read|docs)\b/.test(lower)) {
+    return "research";
+  }
+  if (/\b(analyze|reason|plan|compare|evaluate|design|explain|why)\b/.test(lower)) {
+    return "reasoning";
+  }
+  if (/\b(image|screenshot|diagram|chart|vision|picture)\b/.test(lower)) {
+    return "vision";
+  }
+  return "general";
+}
+
+function matchRequiredTools(prompt: string, tools: ToolSpec[]): string[] {
+  const lower = prompt.toLowerCase();
+  return tools.filter((tool) => lower.includes(tool.name.toLowerCase())).map((tool) => tool.name);
+}
+
+function splitIntoSubtasks(prompt: string): string[] {
+  // Check for numbered list items (e.g. "1. Do A\n2. Do B")
+  const numberedLines = prompt
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^\d+[.)]\s+\S/.test(line));
+
+  if (numberedLines.length >= 2) {
+    return numberedLines.map((line) => line.replace(/^\d+[.)]\s+/, "").trim());
+  }
+
+  // Check for explicit sequential connectors ("then", "after that", "next")
+  const sequentialParts = prompt
+    .split(/\b(?:and\s+then|then|after\s+that)\b/i)
+    .map((part) => part.replace(/^[,;\s]+|[,;\s]+$/g, "").trim())
+    .filter((part) => part.length > 0);
+
+  if (sequentialParts.length >= 2) {
+    return sequentialParts;
+  }
+
+  return [prompt];
+}
+
+/**
+ * Normalizes raw OpenAI/Anthropic-style tool definitions into `ToolSpec[]`.
+ */
+export function extractToolSpecs(tools: RawToolDefinition[] = []): ToolSpec[] {
+  const specs: ToolSpec[] = [];
+  for (const raw of tools) {
+    const name = raw.function?.name ?? raw.name;
+    if (!name || typeof name !== "string") continue;
+    const description = raw.function?.description ?? raw.description ?? "";
+    specs.push(
+      ToolSpecSchema.parse({
+        name,
+        description,
+        tags: Array.isArray(raw.tags) ? raw.tags : [],
+        estimatedTokens: typeof raw.estimatedTokens === "number" ? raw.estimatedTokens : 150,
+      })
+    );
+  }
+  return specs;
+}
+
+/**
+ * Extracts system and prior conversation messages as context chunks for the DAG runner.
+ */
+export function extractContextChunks(
+  messages: RawChatMessage[]
+): Array<{ id: string; text: string; tags?: string[] }> {
+  const chunks: Array<{ id: string; text: string; tags?: string[] }> = [];
+  let lastUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+
+  messages.forEach((msg, idx) => {
+    if (idx === lastUserIdx) return;
+    const text = extractTextContent(msg?.content);
+    if (!text) return;
+    const role = msg?.role ?? "context";
+    chunks.push({
+      id: `msg-${idx}`,
+      text: `[${role}]: ${text}`,
+      tags: [role],
+    });
+  });
+
+  return chunks;
+}
+
+/**
+ * Converts chat `messages[]` + `tools[]` into an ordered `TaskNode[]` DAG.
+ */
+export function planDag(input: DagPlannerInput): TaskNode[] {
+  const { messages, tools = [], preferredModel = "smart-auto-decision", fallbackModel } = input;
+  const toolSpecs = extractToolSpecs(tools);
+
+  let userPrompt = "";
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "user") {
+      userPrompt = extractTextContent(messages[i]?.content);
+      if (userPrompt) break;
+    }
+  }
+
+  if (!userPrompt) {
+    userPrompt = messages
+      .map((m) => extractTextContent(m?.content))
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+  }
+
+  if (!userPrompt) {
+    userPrompt = "Respond to the user request.";
+  }
+
+  const subtasks = splitIntoSubtasks(userPrompt);
+  return subtasks.map((subtask, index) => {
+    const id = `task-${index + 1}`;
+    const title = subtask.length > 60 ? `${subtask.slice(0, 57)}...` : subtask;
+    return TaskNodeSchema.parse({
+      id,
+      title,
+      intent: inferIntent(subtask),
+      prompt: subtask,
+      dependencies: index > 0 ? [`task-${index}`] : [],
+      requiredTools: matchRequiredTools(subtask, toolSpecs),
+      preferredModel,
+      ...(fallbackModel ? { fallbackModel } : {}),
+    });
+  });
+}

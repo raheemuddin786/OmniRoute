@@ -20,6 +20,7 @@ export const ROUTING_STRATEGY_VALUES = [
   "cache-optimized",
   "fusion",
   "pipeline",
+  "orchestrate",
   "jev",
 ] as const;
 
@@ -238,6 +239,13 @@ export const ROUTING_STRATEGIES: RoutingStrategyOption[] = [
     combosDescKey: "pipelineDesc",
     settingsDescKey: "pipelineDesc",
     icon: "linear_scale",
+  },
+  {
+    value: "orchestrate",
+    labelKey: "orchestrate",
+    combosDescKey: "orchestrateDesc",
+    settingsDescKey: "orchestrateDesc",
+    icon: "account_tree",
   },
   {
     value: "jev",

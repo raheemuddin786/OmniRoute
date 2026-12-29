@@ -127,6 +127,7 @@ import { waitForCooldownAwareRetry } from "../../src/sse/services/cooldownAwareR
 import {
   pinIsDurablyUnhealthy,
   tryFusionDispatch,
+  tryOrchestrateDispatch,
   tryPinnedModelDispatch,
   tryPipelineDispatch,
   tryRuntimeUnitDispatch,
@@ -1063,6 +1064,20 @@ async function handleComboChatInner({
         hiddenModelsByProvider,
       });
   if (pipelineDispatch) return pipelineDispatch;
+  const orchestrateDispatch = hasAccountPreferences
+    ? null
+    : await tryOrchestrateDispatch({
+        body,
+        combo,
+        config,
+        strategy,
+        allCombos,
+        handleSingleModelWithTimeout,
+        log,
+        hiddenModelsByProvider,
+        signal,
+      });
+  if (orchestrateDispatch) return orchestrateDispatch;
   const runtimeUnitDispatch = await tryRuntimeUnitDispatch({
     invocationId: traceInvocationId,
     body,

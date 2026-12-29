@@ -26,7 +26,11 @@
 
 import { applyStrategyOrdering } from "./applyStrategyOrdering.ts";
 import { resolveAutoStrategyOrder } from "./resolveAutoStrategy.ts";
-import { tryFusionDispatch, tryPipelineDispatch } from "./dispatchPrelude.ts";
+import {
+  tryFusionDispatch,
+  tryOrchestrateDispatch,
+  tryPipelineDispatch,
+} from "./dispatchPrelude.ts";
 import { resolveComboTargetPipeline } from "./targetResolution.ts";
 import { REGISTERED_COMBO_STRATEGIES } from "./strategyRegistry.ts";
 
@@ -40,6 +44,7 @@ export const COMBO_STRATEGY_DISPATCH_LEAVES = {
   applyStrategyOrdering,
   resolveAutoStrategyOrder,
   tryFusionDispatch,
+  tryOrchestrateDispatch,
   tryPipelineDispatch,
   resolveComboTargetPipeline,
 } as const;

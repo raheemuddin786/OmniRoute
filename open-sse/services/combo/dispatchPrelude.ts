@@ -26,6 +26,15 @@ import { hasMediaRequirements, nonImageMediaFailures } from "./mediaCompatibilit
 import { errorResponse, errorResponseWithComboDiagnostics } from "../../utils/error.ts";
 import { parseModel } from "../model.ts";
 import { handlePipelineChat, type PipelineStep } from "../pipeline.ts";
+import {
+  extractContextChunks,
+  extractToolSpecs,
+  planDag,
+  type RawChatMessage,
+  type RawToolDefinition,
+} from "../../../src/lib/orchestrator/dagPlanner.ts";
+import { InMemoryCheckpointStore } from "../../../src/lib/orchestrator/checkpointStore.ts";
+import { runTaskDag, type StepExecutor } from "../../../src/lib/orchestrator/orchestratorRunner.ts";
 import type { resolveComboSetupConfig } from "../comboConfig.ts";
 import {
   clampComboDepth,
@@ -1285,4 +1294,170 @@ function recordRuntimeUnitStickySuccess(args: {
   ) {
     recordStickyRoundRobinSuccess(combo.name, execution.unit, stickyLimit, stickyTargets);
   }
+}
+
+type OrchestrateDispatchArgs = {
+  body: Record<string, unknown>;
+  combo: ComboLike;
+  config: ComboSetupConfig;
+  strategy: string;
+  allCombos?: ComboCollectionLike;
+  handleSingleModelWithTimeout: HandleSingleModel;
+  log: ComboLogger;
+  hiddenModelsByProvider?: HiddenModelsByProvider;
+  signal?: AbortSignal;
+};
+
+/**
+ * Dispatch an `orchestrate` combo by planning a TaskNode DAG from `messages[]` + `tools[]`
+ * and executing it through `runTaskDag` using `handleSingleModelWithTimeout`.
+ */
+export async function tryOrchestrateDispatch(
+  args: OrchestrateDispatchArgs
+): Promise<Response | null> {
+  const {
+    body,
+    combo,
+    config,
+    strategy,
+    allCombos,
+    handleSingleModelWithTimeout,
+    log,
+    hiddenModelsByProvider,
+    signal,
+  } = args;
+
+  if (getStrategyTraits(strategy).dispatchPrelude !== "orchestrate") return null;
+
+  const resolvedTargets = resolveComboTargets(
+    combo,
+    allCombos,
+    clampComboDepth(config.maxComboDepth),
+    hiddenModelsByProvider
+  );
+
+  const preferredModel = resolvedTargets[0]?.modelStr || "smart-auto-decision";
+  const fallbackModel = resolvedTargets[1]?.modelStr;
+
+  const messages = Array.isArray(body.messages) ? (body.messages as RawChatMessage[]) : [];
+  const tools = Array.isArray(body.tools) ? (body.tools as RawToolDefinition[]) : [];
+
+  const tasks = planDag({ messages, tools, preferredModel, fallbackModel });
+  const availableTools = extractToolSpecs(tools);
+  const contextChunks = extractContextChunks(messages);
+  const checkpointStore = new InMemoryCheckpointStore();
+  const runId = `orch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  const executor: StepExecutor = async ({ task, model, payload, priorOutputs }) => {
+    const stepMessages: Array<{ role: string; content: string }> = [];
+    const systemParts: string[] = [];
+
+    if (payload.contextSlices.length > 0) {
+      systemParts.push(`Context:\n${payload.contextSlices.join("\n\n")}`);
+    }
+
+    const depEntries = task.dependencies
+      .map((depId) => ({ depId, output: priorOutputs[depId] }))
+      .filter((entry) => entry.output?.ok && entry.output.content);
+
+    if (depEntries.length > 0) {
+      const depText = depEntries.map((e) => `[${e.depId}]: ${e.output.content}`).join("\n\n");
+      systemParts.push(`Prior step outputs:\n${depText}`);
+    }
+
+    if (systemParts.length > 0) {
+      stepMessages.push({ role: "system", content: systemParts.join("\n\n") });
+    }
+    stepMessages.push({ role: "user", content: task.prompt });
+
+    const stepBody: Record<string, unknown> = {
+      ...body,
+      model,
+      messages: stepMessages,
+      stream: false,
+    };
+
+    if (payload.tools.length > 0) {
+      stepBody.tools = payload.tools.map((t) => ({
+        type: "function",
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: { type: "object", properties: {} },
+        },
+      }));
+    }
+
+    try {
+      const response = await handleSingleModelWithTimeout(stepBody, model);
+      if (!response.ok) {
+        const errBody = await response.json().catch(() => null);
+        const errMsg =
+          (errBody as { error?: { message?: string }; message?: string } | null)?.error?.message ||
+          (errBody as { message?: string } | null)?.message ||
+          `HTTP ${response.status}`;
+        return { ok: false, content: "", error: errMsg.slice(0, 500), modelUsed: model };
+      }
+
+      const data = (await response.json()) as {
+        model?: string;
+        choices?: Array<{
+          finish_reason?: string;
+          message?: { content?: string | null };
+        }>;
+      };
+      const content = data?.choices?.[0]?.message?.content ?? "";
+      return {
+        ok: true,
+        content: typeof content === "string" ? content : "",
+        modelUsed: data?.model || model,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, content: "", error: msg.slice(0, 500), modelUsed: model };
+    }
+  };
+
+  log.info?.("COMBO", `Orchestrate dispatch starting ${tasks.length} task(s) for ${combo.name}`);
+  const runResult = await runTaskDag({
+    runId,
+    tasks,
+    availableTools,
+    contextChunks,
+    checkpointStore,
+    executor,
+    signal,
+  });
+
+  const lastTask = [...tasks].reverse().find((t) => runResult.checkpoints[t.id]?.output?.ok);
+  const finalOutput = lastTask ? runResult.checkpoints[lastTask.id]?.output : undefined;
+
+  if (!finalOutput) {
+    return new Response(
+      JSON.stringify({
+        error: {
+          message: `Orchestrator run ${runId} finished with status ${runResult.status}`,
+          type: "orchestrator_error",
+        },
+      }),
+      { status: 502, headers: { "Content-Type": "application/json" } }
+    );
+  }
+
+  return new Response(
+    JSON.stringify({
+      id: runId,
+      object: "chat.completion",
+      created: Math.floor(Date.now() / 1000),
+      model: finalOutput.modelUsed || preferredModel,
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content: finalOutput.content },
+          finish_reason: "stop",
+        },
+      ],
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } }
+  );
 }

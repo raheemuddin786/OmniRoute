@@ -42,7 +42,7 @@ export interface StrategyTraits {
   /** Target-ordering stage run before continuity filters (applyStrategyOrdering / auto). */
   ordering: StrategyOrderingKind;
   /** Dedicated dispatch prelude that replaces the common target pipeline. */
-  dispatchPrelude: "none" | "fusion" | "pipeline";
+  dispatchPrelude: "none" | "fusion" | "pipeline" | "orchestrate";
   /** New turns are routed to the specialised round-robin handler (roundRobinCombo.ts). */
   usesRoundRobinLoop: boolean;
   /** Targets come from weighted step resolution (eligibility, weighted draw, exhaustion 503). */
@@ -188,6 +188,7 @@ const STRATEGY_TRAIT_OVERRIDES: Record<AnyRoutingStrategyValue, StrategyTraitOve
   "cache-optimized": { ordering: "cache-optimized", cacheAffinityOwnsOrdering: true },
   fusion: { ordering: "declared", dispatchPrelude: "fusion" },
   pipeline: { ordering: "declared", dispatchPrelude: "pipeline" },
+  orchestrate: { ordering: "declared", dispatchPrelude: "orchestrate" },
   "quota-share": {
     ordering: "quota-share",
     promptCacheAffinityScope: "model",
