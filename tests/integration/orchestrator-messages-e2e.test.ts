@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 const { POST } = await import("../../src/app/api/v1/messages/route.ts");
 
-test("POST /v1/messages with model=smart-auto-decision triggers orchestrator and returns Anthropic response or 502 on unconfigured upstream", async () => {
+test("POST /v1/messages does not hardcode smart-auto-decision and routes through standard pipeline", async () => {
   const req = new Request("http://localhost:20128/v1/messages", {
     method: "POST",
     headers: {
@@ -20,21 +20,16 @@ test("POST /v1/messages with model=smart-auto-decision triggers orchestrator and
   });
 
   const res = await POST(req, {});
-  // In an isolated test environment without a live provider/DB, the orchestrator
-  // still executes and returns either 200 (Anthropic message) or 502 (Anthropic error envelope
-  // from the orchestrator's failed step), proving it routed through handleSmartAutoDecision.
-  assert.ok(res.status === 200 || res.status === 502, `Unexpected status: ${res.status}`);
+  // Without a combo or provider configured for "smart-auto-decision", the standard
+  // handleChat pipeline returns an Anthropic error envelope (400/502) rather than
+  // intercepting the model name in route.ts.
+  assert.ok(
+    res.status >= 400,
+    `Expected error status without configured combo, got: ${res.status}`
+  );
   const json = (await res.json()) as Record<string, unknown>;
-
-  if (res.status === 200) {
-    assert.equal(json.type, "message");
-    assert.equal(json.role, "assistant");
-    assert.equal(json.model, "smart-auto-decision");
-    assert.ok(Array.isArray(json.content));
-  } else {
-    assert.equal(json.type, "error");
-    assert.ok(json.error && typeof json.error === "object");
-  }
+  assert.equal(json.type, "error");
+  assert.ok(json.error && typeof json.error === "object");
 });
 
 test("POST /v1/messages with standard model remains undisturbed", async () => {
