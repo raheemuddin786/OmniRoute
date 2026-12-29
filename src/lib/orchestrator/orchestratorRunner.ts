@@ -168,10 +168,6 @@ async function executeTaskWithWatchdog(params: {
       parentSignal?.removeEventListener("abort", onParentAbort);
     }
 
-    if (parentSignal?.aborted) {
-      break;
-    }
-
     const decision = inspectAndAdapt(
       response,
       attempt,
@@ -186,6 +182,20 @@ async function executeTaskWithWatchdog(params: {
         attempt,
         modelUsed: currentModel,
         output: response,
+        updatedAt: new Date().toISOString(),
+      };
+      await checkpointStore.set(record);
+      return record;
+    }
+
+    if (parentSignal?.aborted) {
+      const record: CheckpointRecord = {
+        runId,
+        taskId: task.id,
+        status: "cancelled",
+        attempt,
+        modelUsed: currentModel,
+        error: "parent_cancelled",
         updatedAt: new Date().toISOString(),
       };
       await checkpointStore.set(record);
