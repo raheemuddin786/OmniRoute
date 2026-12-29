@@ -317,3 +317,48 @@ test("runTaskDag propagates mid-flight parent cancellation to slow tool and halt
   assert.deepEqual(executed, ["t1"]);
   assert.equal(res.checkpoints["t2"], undefined);
 });
+
+test("runTaskDag iterates through all modelCandidates beyond default maxRetries", async () => {
+  const { planDag } = await import("../../src/lib/orchestrator/dagPlanner.ts");
+  const tasks = planDag({
+    messages: [{ role: "user", content: "Solve this problem" }],
+    preferredModel: "model-1",
+    fallbackModel: "model-2",
+    modelCandidates: ["model-1", "model-2", "model-3", "model-4"],
+  });
+
+  assert.deepEqual(tasks[0]?.modelCandidates, ["model-1", "model-2", "model-3", "model-4"]);
+
+  const store = new InMemoryCheckpointStore();
+  const attemptedModels: string[] = [];
+
+  const res = await runTaskDag({
+    runId: "run-multi-candidate",
+    tasks,
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: store,
+    executor: async ({ model }) => {
+      attemptedModels.push(model);
+      if (model !== "model-4") {
+        return {
+          ok: false,
+          content: "",
+          error: `${model} failed`,
+          modelUsed: model,
+        };
+      }
+      return {
+        ok: true,
+        content: "Success on fourth model",
+        modelUsed: model,
+      };
+    },
+  });
+
+  assert.equal(res.status, "completed");
+  assert.deepEqual(attemptedModels, ["model-1", "model-1", "model-2", "model-3", "model-4"]);
+  assert.equal(res.checkpoints[tasks[0].id]?.status, "done");
+  assert.equal(res.checkpoints[tasks[0].id]?.modelUsed, "model-4");
+  assert.equal(res.checkpoints[tasks[0].id]?.output?.content, "Success on fourth model");
+});

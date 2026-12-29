@@ -26,6 +26,7 @@ export interface DagPlannerInput {
   tools?: RawToolDefinition[];
   preferredModel?: string;
   fallbackModel?: string;
+  modelCandidates?: string[];
 }
 
 function extractTextContent(content: unknown): string {
@@ -154,6 +155,7 @@ export function planDag(input: DagPlannerInput): TaskNode[] {
     tools = [],
     preferredModel = DEFAULT_ORCHESTRATOR_STRATEGY,
     fallbackModel,
+    modelCandidates,
   } = input;
   const toolSpecs = extractToolSpecs(tools);
 
@@ -190,6 +192,7 @@ export function planDag(input: DagPlannerInput): TaskNode[] {
       requiredTools: matchRequiredTools(subtask, toolSpecs),
       preferredModel,
       ...(fallbackModel ? { fallbackModel } : {}),
+      ...(modelCandidates && modelCandidates.length > 0 ? { modelCandidates } : {}),
     });
   });
 }

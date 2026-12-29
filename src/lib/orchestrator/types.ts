@@ -31,6 +31,7 @@ export const TaskNodeSchema = z.object({
   maxRetries: z.number().int().nonnegative().default(2),
   preferredModel: z.string().default(DEFAULT_ORCHESTRATOR_STRATEGY),
   fallbackModel: z.string().optional(),
+  modelCandidates: z.array(z.string()).optional(),
 });
 export type TaskNode = z.infer<typeof TaskNodeSchema>;
 

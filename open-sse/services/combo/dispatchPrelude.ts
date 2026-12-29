@@ -1355,11 +1355,12 @@ export async function tryOrchestrateDispatch(
 
   const preferredModel = resolvedTargets[0]?.modelStr || DEFAULT_ORCHESTRATOR_STRATEGY;
   const fallbackModel = resolvedTargets[1]?.modelStr;
+  const modelCandidates = resolvedTargets.map((t) => t.modelStr);
 
   const messages = Array.isArray(body.messages) ? (body.messages as RawChatMessage[]) : [];
   const tools = Array.isArray(body.tools) ? (body.tools as RawToolDefinition[]) : [];
 
-  const tasks = planDag({ messages, tools, preferredModel, fallbackModel });
+  const tasks = planDag({ messages, tools, preferredModel, fallbackModel, modelCandidates });
   const availableTools = extractToolSpecs(tools);
   const contextChunks = extractContextChunks(messages);
   const checkpointStore = new InMemoryCheckpointStore();

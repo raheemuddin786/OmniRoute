@@ -134,10 +134,16 @@ async function executeTaskWithWatchdog(params: {
   } = params;
 
   const payload = selectToolsAndContext(task, availableTools, contextChunks);
-  let currentModel = task.preferredModel;
+  const candidates =
+    task.modelCandidates && task.modelCandidates.length > 0
+      ? task.modelCandidates
+      : [task.preferredModel, ...(task.fallbackModel ? [task.fallbackModel] : [])];
+  let candidateIndex = 0;
+  let currentModel = candidates[0] ?? task.preferredModel;
+  const maxAttempts = Math.max(task.maxRetries, candidates.length);
   let attempt = 0;
 
-  while (attempt <= task.maxRetries) {
+  while (attempt <= maxAttempts) {
     if (parentSignal?.aborted) {
       break;
     }
@@ -168,12 +174,8 @@ async function executeTaskWithWatchdog(params: {
       parentSignal?.removeEventListener("abort", onParentAbort);
     }
 
-    const decision = inspectAndAdapt(
-      response,
-      attempt,
-      task.maxRetries,
-      Boolean(task.fallbackModel)
-    );
+    const hasNextCandidate = candidateIndex + 1 < candidates.length;
+    const decision = inspectAndAdapt(response, attempt, maxAttempts, hasNextCandidate);
     if (decision.action === "advance") {
       const record: CheckpointRecord = {
         runId,
@@ -202,12 +204,9 @@ async function executeTaskWithWatchdog(params: {
       return record;
     }
 
-    if (
-      decision.action === "escalate_model" &&
-      task.fallbackModel &&
-      currentModel !== task.fallbackModel
-    ) {
-      currentModel = task.fallbackModel;
+    if (decision.action === "escalate_model" && hasNextCandidate) {
+      candidateIndex += 1;
+      currentModel = candidates[candidateIndex];
     } else if (decision.action === "abort") {
       const record: CheckpointRecord = {
         runId,
