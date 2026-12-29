@@ -58,7 +58,7 @@ export function createChatStepExecutor(options: ChatExecutorOptions): StepExecut
         function: {
           name: t.name,
           description: t.description,
-          parameters: { type: "object", properties: {} },
+          parameters: t.parameters ?? { type: "object", properties: {} },
         },
       }));
     }
@@ -89,6 +89,8 @@ export function createChatStepExecutor(options: ChatExecutorOptions): StepExecut
           message?: {
             content?: string | null;
             tool_calls?: Array<{
+              id?: string;
+              type?: string;
               function?: { name?: string; arguments?: string | Record<string, unknown> };
             }>;
           };
@@ -127,6 +129,8 @@ export function createChatStepExecutor(options: ChatExecutorOptions): StepExecut
         ok: true,
         content,
         ...(toolCalls && toolCalls.length > 0 ? { toolCalls } : {}),
+        ...(rawToolCalls && rawToolCalls.length > 0 ? { tool_calls: rawToolCalls } : {}),
+        ...(choice?.finish_reason ? { finish_reason: choice.finish_reason } : {}),
         ...(truncated ? { truncated } : {}),
         modelUsed: data?.model || model,
       };

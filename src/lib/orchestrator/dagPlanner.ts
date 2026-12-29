@@ -11,9 +11,12 @@ export interface RawToolDefinition {
   function?: {
     name?: string;
     description?: string;
+    parameters?: Record<string, unknown>;
   };
   name?: string;
   description?: string;
+  parameters?: Record<string, unknown>;
+  input_schema?: Record<string, unknown>;
   tags?: string[];
   estimatedTokens?: number;
 }
@@ -98,10 +101,12 @@ export function extractToolSpecs(tools: RawToolDefinition[] = []): ToolSpec[] {
     const name = raw.function?.name ?? raw.name;
     if (!name || typeof name !== "string") continue;
     const description = raw.function?.description ?? raw.description ?? "";
+    const parameters = raw.function?.parameters ?? raw.parameters ?? raw.input_schema;
     specs.push(
       ToolSpecSchema.parse({
         name,
         description,
+        ...(parameters && typeof parameters === "object" ? { parameters } : {}),
         tags: Array.isArray(raw.tags) ? raw.tags : [],
         estimatedTokens: typeof raw.estimatedTokens === "number" ? raw.estimatedTokens : 150,
       })

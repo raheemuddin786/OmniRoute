@@ -1400,7 +1400,7 @@ export async function tryOrchestrateDispatch(
         function: {
           name: t.name,
           description: t.description,
-          parameters: { type: "object", properties: {} },
+          parameters: t.parameters ?? { type: "object", properties: {} },
         },
       }));
     }
@@ -1420,13 +1420,48 @@ export async function tryOrchestrateDispatch(
         model?: string;
         choices?: Array<{
           finish_reason?: string;
-          message?: { content?: string | null };
+          message?: {
+            content?: string | null;
+            tool_calls?: Array<{
+              id?: string;
+              type?: string;
+              function?: { name?: string; arguments?: string | Record<string, unknown> };
+            }>;
+          };
         }>;
       };
-      const content = data?.choices?.[0]?.message?.content ?? "";
+      const choice = data?.choices?.[0];
+      const message = choice?.message;
+      const content = message?.content ?? "";
+      const rawToolCalls = message?.tool_calls;
+      const toolCalls = Array.isArray(rawToolCalls)
+        ? rawToolCalls
+            .filter((tc) => typeof tc?.function?.name === "string")
+            .map((tc) => {
+              let parsedArgs: Record<string, unknown> = {};
+              const rawArgs = tc.function?.arguments;
+              if (typeof rawArgs === "string" && rawArgs.trim()) {
+                try {
+                  parsedArgs = JSON.parse(rawArgs) as Record<string, unknown>;
+                } catch {
+                  parsedArgs = { _raw: rawArgs };
+                }
+              } else if (rawArgs && typeof rawArgs === "object") {
+                parsedArgs = rawArgs;
+              }
+              return {
+                name: tc.function!.name!,
+                arguments: parsedArgs,
+              };
+            })
+        : undefined;
+
       return {
         ok: true,
         content: typeof content === "string" ? content : "",
+        ...(toolCalls && toolCalls.length > 0 ? { toolCalls } : {}),
+        ...(rawToolCalls && rawToolCalls.length > 0 ? { tool_calls: rawToolCalls } : {}),
+        ...(choice?.finish_reason ? { finish_reason: choice.finish_reason } : {}),
         modelUsed: data?.model || model,
       };
     } catch (err) {
@@ -1470,8 +1505,13 @@ export async function tryOrchestrateDispatch(
       choices: [
         {
           index: 0,
-          message: { role: "assistant", content: finalOutput.content },
-          finish_reason: "stop",
+          message: {
+            role: "assistant",
+            content: finalOutput.content,
+            ...(finalOutput.tool_calls ? { tool_calls: finalOutput.tool_calls } : {}),
+          },
+          finish_reason:
+            finalOutput.finish_reason || (finalOutput.tool_calls?.length ? "tool_calls" : "stop"),
         },
       ],
     }),

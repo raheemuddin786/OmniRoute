@@ -14,6 +14,7 @@ export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 export const ToolSpecSchema = z.object({
   name: z.string().min(1),
   description: z.string().default(""),
+  parameters: z.record(z.string(), z.unknown()).optional(),
   tags: z.array(z.string()).default([]),
   estimatedTokens: z.number().int().nonnegative().default(150),
 });
@@ -37,6 +38,12 @@ export interface StepResponse {
   ok: boolean;
   content: string;
   toolCalls?: Array<{ name: string; arguments: Record<string, unknown> }>;
+  tool_calls?: Array<{
+    id?: string;
+    type?: string;
+    function?: { name?: string; arguments?: string | Record<string, unknown> };
+  }>;
+  finish_reason?: string;
   truncated?: boolean;
   error?: string;
   modelUsed: string;
