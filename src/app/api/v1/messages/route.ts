@@ -32,6 +32,13 @@ import {
 } from "@/shared/services/bifrost/bifrostRouting.ts";
 import { dispatchToBifrost } from "@/shared/services/bifrost/bifrostClient.ts";
 import { gateBifrostFastPath } from "@/shared/services/bifrost/bifrostFastPathGate.ts";
+import {
+  InMemoryCheckpointStore,
+  createChatStepExecutor,
+  runTaskDag,
+  type TaskNode,
+  type ToolSpec,
+} from "@/lib/orchestrator/index.ts";
 
 // Bifrost's Anthropic-compatible endpoint (the Anthropic SDK integration, mounted under
 // /anthropic). The Anthropic-format body of /v1/messages must go here: posting it to the
@@ -150,6 +157,219 @@ function applyBifrostHeaders(
   return res;
 }
 
+function extractTextFromAnthropicContent(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter(
+      (block): block is { type?: string; text?: string } =>
+        Boolean(block) && typeof block === "object"
+    )
+    .filter((block) => block.type === "text" && typeof block.text === "string")
+    .map((block) => block.text!)
+    .join("\n");
+}
+
+function buildAnthropicMessagesPrompt(body: Record<string, unknown>): string {
+  const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+  const parts: string[] = [];
+  for (const msg of rawMessages) {
+    if (!msg || typeof msg !== "object") continue;
+    const role =
+      typeof (msg as { role?: unknown }).role === "string"
+        ? (msg as { role: string }).role
+        : "user";
+    const text = extractTextFromAnthropicContent((msg as { content?: unknown }).content);
+    if (text) {
+      parts.push(rawMessages.length === 1 && role === "user" ? text : `${role}: ${text}`);
+    }
+  }
+  return parts.join("\n\n") || "Hello";
+}
+
+function buildAnthropicResponsePayload(
+  correlationId: string,
+  content: string,
+  toolCalls?: Array<{ name: string; arguments: Record<string, unknown> }>
+): Record<string, unknown> {
+  const contentBlocks: Array<Record<string, unknown>> = [];
+  if (content) {
+    contentBlocks.push({ type: "text", text: content });
+  }
+  if (toolCalls && toolCalls.length > 0) {
+    for (let i = 0; i < toolCalls.length; i++) {
+      const tc = toolCalls[i];
+      contentBlocks.push({
+        type: "tool_use",
+        id: `toolu_${correlationId}_${i}`,
+        name: tc.name,
+        input: tc.arguments,
+      });
+    }
+  }
+  if (contentBlocks.length === 0) {
+    contentBlocks.push({ type: "text", text: "" });
+  }
+  return {
+    id: `msg_${correlationId}`,
+    type: "message",
+    role: "assistant",
+    model: "smart-auto-decision",
+    content: contentBlocks,
+    stop_reason: toolCalls && toolCalls.length > 0 ? "tool_use" : "end_turn",
+    stop_sequence: null,
+    usage: { input_tokens: 0, output_tokens: 0 },
+  };
+}
+
+function formatAnthropicSseFromPayload(payload: Record<string, unknown>): string {
+  const events: string[] = [];
+  const pushEvent = (event: string, data: unknown) => {
+    events.push(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+
+  pushEvent("message_start", {
+    type: "message_start",
+    message: { ...payload, content: [], stop_reason: null, stop_sequence: null },
+  });
+
+  const blocks = Array.isArray(payload.content) ? payload.content : [];
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i] as Record<string, unknown>;
+    if (block.type === "text") {
+      pushEvent("content_block_start", {
+        type: "content_block_start",
+        index: i,
+        content_block: { type: "text", text: "" },
+      });
+      if (typeof block.text === "string" && block.text.length > 0) {
+        pushEvent("content_block_delta", {
+          type: "content_block_delta",
+          index: i,
+          delta: { type: "text_delta", text: block.text },
+        });
+      }
+      pushEvent("content_block_stop", { type: "content_block_stop", index: i });
+    } else if (block.type === "tool_use") {
+      pushEvent("content_block_start", {
+        type: "content_block_start",
+        index: i,
+        content_block: {
+          type: "tool_use",
+          id: block.id,
+          name: block.name,
+          input: {},
+        },
+      });
+      pushEvent("content_block_delta", {
+        type: "content_block_delta",
+        index: i,
+        delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input ?? {}) },
+      });
+      pushEvent("content_block_stop", { type: "content_block_stop", index: i });
+    }
+  }
+
+  pushEvent("message_delta", {
+    type: "message_delta",
+    delta: { stop_reason: payload.stop_reason ?? "end_turn", stop_sequence: null },
+    usage: { output_tokens: 0 },
+  });
+  pushEvent("message_stop", { type: "message_stop" });
+  return events.join("");
+}
+
+async function handleSmartAutoDecision(
+  request: Request,
+  body: Record<string, unknown>,
+  wantsStreaming: boolean
+): Promise<Response> {
+  const correlationId =
+    resolveIncomingCorrelationId(request.headers.get("x-correlation-id")) ?? generateRequestId();
+
+  const prompt = buildAnthropicMessagesPrompt(body);
+  const rawTools = Array.isArray(body.tools) ? body.tools : [];
+  const availableTools: ToolSpec[] = rawTools
+    .filter((t): t is { name: string; description?: string } =>
+      Boolean(t && typeof t === "object" && typeof (t as { name?: unknown }).name === "string")
+    )
+    .map((t) => ({
+      name: t.name,
+      description: typeof t.description === "string" ? t.description : "",
+      tags: [],
+      estimatedTokens: 150,
+    }));
+
+  const systemText = extractTextFromAnthropicContent(body.system);
+  const contextChunks = systemText ? [{ id: "system", text: systemText, tags: [] }] : [];
+
+  const task: TaskNode = {
+    id: "step-1",
+    title: "Smart Auto Decision",
+    intent: "general",
+    prompt,
+    dependencies: [],
+    requiredTools: [],
+    timeoutMs: 30_000,
+    maxRetries: 2,
+    preferredModel: "smart-auto-decision",
+  };
+
+  const checkpointStore = new InMemoryCheckpointStore();
+  const executor = createChatStepExecutor({ request, requestId: correlationId });
+
+  const result = await runTaskDag({
+    runId: correlationId,
+    tasks: [task],
+    availableTools,
+    contextChunks,
+    checkpointStore,
+    executor,
+    signal: request.signal,
+  });
+
+  const stepCheckpoint = result.checkpoints[task.id];
+  if (result.status !== "completed" || !stepCheckpoint?.output?.ok) {
+    return Response.json(
+      {
+        error: {
+          type: "api_error",
+          message:
+            stepCheckpoint?.error ||
+            stepCheckpoint?.output?.error ||
+            `Orchestrator finished with status: ${result.status}`,
+        },
+      },
+      {
+        status: 502,
+        headers: { "X-Correlation-Id": correlationId },
+      }
+    );
+  }
+
+  const payload = buildAnthropicResponsePayload(
+    correlationId,
+    stepCheckpoint.output.content,
+    stepCheckpoint.output.toolCalls
+  );
+
+  if (wantsStreaming) {
+    return new Response(formatAnthropicSseFromPayload(payload), {
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache",
+        "X-Correlation-Id": correlationId,
+      },
+    });
+  }
+
+  return Response.json(payload, {
+    status: 200,
+    headers: { "X-Correlation-Id": correlationId },
+  });
+}
+
 /**
  * POST /v1/messages - Claude format (auto convert via handleChat)
  *
@@ -190,6 +410,10 @@ async function postHandler(request: any, context: any, preParsedBody: any = null
   }
   const accept = String(request.headers?.get?.("accept") || "");
   const wantsStreaming = resolveStreamFlag(body?.stream, accept, "claude");
+
+  if (body?.model === "smart-auto-decision") {
+    return handleSmartAutoDecision(request, body, wantsStreaming);
+  }
 
   // Bifrost sidecar fast-path (falls back to the native pipeline below on 5xx / error).
   const relayBackend = resolveRelayRoutingBackend();
