@@ -1,0 +1,59 @@
+import { z } from "zod";
+
+export const TaskStatusSchema = z.enum([
+  "pending",
+  "running",
+  "done",
+  "failed",
+  "timed_out",
+  "cancelled",
+]);
+export type TaskStatus = z.infer<typeof TaskStatusSchema>;
+
+export const ToolSpecSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().default(""),
+  tags: z.array(z.string()).default([]),
+  estimatedTokens: z.number().int().nonnegative().default(150),
+});
+export type ToolSpec = z.infer<typeof ToolSpecSchema>;
+
+export const TaskNodeSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  intent: z.enum(["code", "reasoning", "research", "vision", "general"]).default("general"),
+  prompt: z.string().min(1),
+  dependencies: z.array(z.string()).default([]),
+  requiredTools: z.array(z.string()).default([]),
+  timeoutMs: z.number().int().positive().default(30_000),
+  maxRetries: z.number().int().nonnegative().default(2),
+  preferredModel: z.string().default("smart-auto-decision"),
+  fallbackModel: z.string().optional(),
+});
+export type TaskNode = z.infer<typeof TaskNodeSchema>;
+
+export interface StepResponse {
+  ok: boolean;
+  content: string;
+  toolCalls?: Array<{ name: string; arguments: Record<string, unknown> }>;
+  truncated?: boolean;
+  error?: string;
+  modelUsed: string;
+}
+
+export interface CheckpointRecord {
+  runId: string;
+  taskId: string;
+  status: TaskStatus;
+  attempt: number;
+  modelUsed: string;
+  output?: StepResponse;
+  error?: string;
+  updatedAt: string;
+}
+
+export interface OrchestratorRunResult {
+  runId: string;
+  status: "completed" | "partial" | "failed" | "cancelled";
+  checkpoints: Record<string, CheckpointRecord>;
+}
