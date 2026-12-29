@@ -1,17 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_ORCHESTRATOR_MODEL } from "../../open-sse/config/constants.ts";
+import { DEFAULT_ORCHESTRATOR_STRATEGY } from "../../open-sse/config/constants.ts";
 
 const { POST } = await import("../../src/app/api/v1/messages/route.ts");
 
-test("POST /v1/messages does not hardcode smart-auto-decision and routes through standard pipeline", async () => {
+test("POST /v1/messages does not hardcode orchestrator model and routes through standard pipeline", async () => {
   const req = new Request("http://localhost:20128/v1/messages", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      model: DEFAULT_ORCHESTRATOR_MODEL,
+      model: DEFAULT_ORCHESTRATOR_STRATEGY,
       max_tokens: 128,
       stream: false,
       system: "You are a helpful assistant.",
@@ -21,7 +21,7 @@ test("POST /v1/messages does not hardcode smart-auto-decision and routes through
   });
 
   const res = await POST(req, {});
-  // Without a combo or provider configured for "smart-auto-decision", the standard
+  // Without a combo or provider configured for the default strategy, the standard
   // handleChat pipeline returns an Anthropic error envelope (400/502) rather than
   // intercepting the model name in route.ts.
   assert.ok(

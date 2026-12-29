@@ -13,7 +13,7 @@
  * Extracted from combo.ts as a pure move (#3501). No behaviour change.
  */
 import { PARKED_WITH_QUOTA_EXCEPT_DEACTIVATED as TERMINAL_PIN_STATUSES } from "../../utils/parkedStatus.ts";
-import { DEFAULT_ORCHESTRATOR_MODEL } from "../../config/constants.ts";
+import { DEFAULT_ORCHESTRATOR_STRATEGY } from "../../config/constants.ts";
 import { cloneForQuality } from "./preContentTransportFailure.ts";
 import { getCachedProviderPoolConnections } from "../providerConnectionPool.ts";
 import { isModelLocked } from "../accountFallback.ts";
@@ -1337,7 +1337,8 @@ export async function tryOrchestrateDispatch(
     hiddenModelsByProvider
   );
 
-  const preferredModel = resolvedTargets[0]?.modelStr || DEFAULT_ORCHESTRATOR_MODEL;
+  const preferredModel =
+    resolvedTargets[0]?.modelStr || combo?.strategy || DEFAULT_ORCHESTRATOR_STRATEGY;
   const fallbackModel = resolvedTargets[1]?.modelStr;
 
   const messages = Array.isArray(body.messages) ? (body.messages as RawChatMessage[]) : [];

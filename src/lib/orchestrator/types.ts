@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DEFAULT_ORCHESTRATOR_MODEL } from "@omniroute/open-sse/config/constants.ts";
+import { DEFAULT_ORCHESTRATOR_STRATEGY } from "@omniroute/open-sse/config/constants.ts";
 
 export const TaskStatusSchema = z.enum([
   "pending",
@@ -28,7 +28,7 @@ export const TaskNodeSchema = z.object({
   requiredTools: z.array(z.string()).default([]),
   timeoutMs: z.number().int().positive().default(30_000),
   maxRetries: z.number().int().nonnegative().default(2),
-  preferredModel: z.string().default(DEFAULT_ORCHESTRATOR_MODEL),
+  preferredModel: z.string().default(DEFAULT_ORCHESTRATOR_STRATEGY),
   fallbackModel: z.string().optional(),
 });
 export type TaskNode = z.infer<typeof TaskNodeSchema>;

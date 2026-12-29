@@ -1,4 +1,4 @@
-import { DEFAULT_ORCHESTRATOR_MODEL } from "@omniroute/open-sse/config/constants.ts";
+import { DEFAULT_ORCHESTRATOR_STRATEGY } from "@omniroute/open-sse/config/constants.ts";
 import { TaskNodeSchema, ToolSpecSchema, type TaskNode, type ToolSpec } from "./types.ts";
 
 export interface RawChatMessage {
@@ -147,7 +147,7 @@ export function planDag(input: DagPlannerInput): TaskNode[] {
   const {
     messages,
     tools = [],
-    preferredModel = DEFAULT_ORCHESTRATOR_MODEL,
+    preferredModel = DEFAULT_ORCHESTRATOR_STRATEGY,
     fallbackModel,
   } = input;
   const toolSpecs = extractToolSpecs(tools);
