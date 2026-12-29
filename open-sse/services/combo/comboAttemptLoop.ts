@@ -232,6 +232,22 @@ function resolveCooldownWaitBudgetMs(extra: DispatchWithCooldownRetryExtra): num
  * Dispatches ordered targets with bounded set and cooldown retries, returning the first
  * success or terminal response, or an aggregate failure when eligible targets are exhausted.
  */
+function collectTransientLockedKeys(targets: AttemptLoopState["orderedTargets"]): string {
+  const keys: string[] = [];
+  for (const target of targets) {
+    const provider = target.provider;
+    const connectionId = target.connectionId;
+    if (!provider || !connectionId) continue;
+    const rawModel = parseModel(target.modelStr ?? "").model || "";
+    if (!rawModel) continue;
+    const info = lookupComboModelLockout(provider, connectionId, rawModel);
+    if (info && info.remainingMs > 0 && isTransientComboCooldownReason(info.reason)) {
+      keys.push(target.executionKey);
+    }
+  }
+  return keys.sort().join("|");
+}
+
 export async function dispatchWithCooldownRetry(opts: {
   state: AttemptLoopState;
   deps: AttemptLoopDeps;
@@ -241,6 +257,7 @@ export async function dispatchWithCooldownRetry(opts: {
   // The cooldown-aware re-dispatch restarts this loop instead of recursing. It stays
   // bounded by maxSetRetries, comboCooldownWait.maxAttempts and the cooldown budget.
   let setTry = 0;
+  let lastCooldownBlockedKeys: string | null = null;
   // #7360: persist lastStatus/earliestRetryAfter across set retries; reset
   // only on a fresh dispatch (including cooldown-aware re-dispatch).
   const resetForFreshDispatch = () => {
@@ -801,6 +818,15 @@ export async function dispatchWithCooldownRetry(opts: {
             0,
             extra.comboCooldownBudgetLeftMs.current - circuitOpenWait.waitMs
           );
+          const currentBlockedKeys = collectTransientLockedKeys(state.orderedTargets);
+          if (lastCooldownBlockedKeys !== null && currentBlockedKeys === lastCooldownBlockedKeys) {
+            deps.log.warn(
+              "COMBO",
+              `${deps.strategy} circuit-open wait made no forward progress (blocked targets unchanged) — stopping re-dispatch`
+            );
+            break;
+          }
+          lastCooldownBlockedKeys = currentBlockedKeys;
           resetForFreshDispatch();
           continue;
         }
@@ -838,6 +864,15 @@ export async function dispatchWithCooldownRetry(opts: {
             0,
             extra.comboCooldownBudgetLeftMs.current - modelLockWait.waitMs
           );
+          const currentBlockedKeys = collectTransientLockedKeys(state.orderedTargets);
+          if (lastCooldownBlockedKeys !== null && currentBlockedKeys === lastCooldownBlockedKeys) {
+            deps.log.warn(
+              "COMBO",
+              `${deps.strategy} model-lock wait made no forward progress (blocked targets unchanged) — stopping re-dispatch`
+            );
+            break;
+          }
+          lastCooldownBlockedKeys = currentBlockedKeys;
           resetForFreshDispatch();
           continue;
         }
