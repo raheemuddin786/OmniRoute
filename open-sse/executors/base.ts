@@ -63,6 +63,7 @@ import {
   shouldSkipIntraRetryFor429,
   upstreamDeclinesRetry,
 } from "./rateLimitIntraRetry.ts";
+import { blockedDispatchResponse, recordUpstreamOutcome } from "../services/modelCircuitBreaker.ts";
 import type { PoolConfig } from "../services/sessionPool/types.ts";
 import type { Session } from "../services/sessionPool/session.ts";
 import { SessionPool } from "../services/sessionPool/sessionPool.ts";
@@ -1768,10 +1769,17 @@ export class BaseExecutor {
           ...(nonReplayableRequest ? { [PROXY_FETCH_NO_REPLAY]: true } : {}),
         };
 
+        // Never send a request that is known to get a 429 (OpenRouter only; probes exempt).
+        const guardId =
+          this.provider === "openrouter" && !isProbeContext()
+            ? activeCredentials.connectionId
+            : null;
+        const blocked = guardId ? blockedDispatchResponse(this.provider, model, guardId) : null;
         // OpenRouter `:free`-variant local window (#6842): record every dispatch
         // attempt and self-correct local counters from `X-RateLimit-*` headers.
         // Scoped to `:free` models only — no-op for every other request/provider.
         const openrouterFreeWindowAccountKey =
+          !blocked &&
           this.provider === "openrouter" &&
           isFreeVariantModel(model) &&
           activeCredentials.connectionId
@@ -1786,7 +1794,7 @@ export class BaseExecutor {
           await gateOutboundRequest(`agentrouter:${logUrl}`);
         }
 
-        let response = await fetchWithStartTimeout(url, fetchOptions);
+        let response = blocked ?? (await fetchWithStartTimeout(url, fetchOptions));
 
         if (openrouterFreeWindowAccountKey) {
           correctFromRateLimitHeaders(openrouterFreeWindowAccountKey, response.headers);
@@ -2037,6 +2045,21 @@ export class BaseExecutor {
         if (claudeRetry) {
           urlIndex--; // re-run this urlIndex (header injection sees the new lane state)
           continue;
+        }
+
+        if (guardId && !blocked) {
+          const errorText =
+            response.status === HTTP_STATUS.RATE_LIMITED
+              ? await readErrorBodyText(response.clone()).catch(() => "")
+              : "";
+          recordUpstreamOutcome(
+            this.provider,
+            model,
+            guardId,
+            response.status,
+            response.headers,
+            errorText
+          );
         }
 
         // Intra-URL retry: agentrouter.org WAF returns 400 content-blocked

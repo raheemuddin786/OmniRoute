@@ -637,3 +637,50 @@ test("runTaskDag tries next same-provider model on 429 rate limit", async () => 
   assert.equal(res.status, "completed");
   assert.deepEqual(tried, ["gemini/gemini-3.8-flash", "gemini/gemini-3.6-flash"]);
 });
+
+test("shouldSkipIntraRetryFor429 skips daily quota and no-hint 429s, allows short Retry-After", async () => {
+  const { shouldSkipIntraRetryFor429 } =
+    await import("../../open-sse/executors/rateLimitIntraRetry.ts");
+
+  const dailyQuotaRes = new Response(
+    JSON.stringify({ error: { message: "Rate limit exceeded: free-models-per-day" } }),
+    { status: 429 }
+  );
+  assert.equal(await shouldSkipIntraRetryFor429(dailyQuotaRes), true);
+
+  const noHintRes = new Response(JSON.stringify({ error: { message: "Too Many Requests" } }), {
+    status: 429,
+  });
+  assert.equal(await shouldSkipIntraRetryFor429(noHintRes), true);
+
+  const shortHintRes = new Response(JSON.stringify({ error: { message: "Slow down" } }), {
+    status: 429,
+    headers: { "Retry-After": "1" },
+  });
+  assert.equal(await shouldSkipIntraRetryFor429(shortHintRes), false);
+});
+
+test("model-level circuit breaker trips after threshold distinct accounts fail, ignores quota 429s, and resets on success", async () => {
+  const { recordModelCircuitFailure, isModelCircuitOpen, recordModelCircuitSuccess } =
+    await import("../../open-sse/services/modelCircuitBreaker.ts");
+
+  const provider = "openrouter";
+  const model = "prime-intellect/intellect-4:free";
+  recordModelCircuitSuccess(provider, model);
+
+  // Quota 429s must not trip the model breaker
+  assert.equal(recordModelCircuitFailure(provider, model, "acct-1", true), false);
+  assert.equal(recordModelCircuitFailure(provider, model, "acct-2", true), false);
+  assert.equal(isModelCircuitOpen(provider, model), false);
+
+  // Default threshold is 3 distinct accounts
+  assert.equal(recordModelCircuitFailure(provider, model, "acct-1", false), false);
+  assert.equal(recordModelCircuitFailure(provider, model, "acct-2", false), false);
+  assert.equal(isModelCircuitOpen(provider, model), false);
+  assert.equal(recordModelCircuitFailure(provider, model, "acct-3", false), true);
+  assert.equal(isModelCircuitOpen(provider, model), true);
+
+  // Success resets the breaker
+  recordModelCircuitSuccess(provider, model);
+  assert.equal(isModelCircuitOpen(provider, model), false);
+});

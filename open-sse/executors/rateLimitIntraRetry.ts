@@ -45,8 +45,14 @@ export async function readRateLimitRetryHintMs(response: Response): Promise<numb
  * caller (account rotation / model lockout honors the hint from there).
  */
 export async function shouldSkipIntraRetryFor429(response: Response): Promise<boolean> {
+  const text = await readErrorBodyText(response.clone()).catch(() => "");
+  if (/free-models-per-day/i.test(text)) {
+    return true;
+  }
   const hintMs = await readRateLimitRetryHintMs(response);
-  return hintMs !== null && hintMs > INTRA_RETRY_MAX_HINT_MS;
+  // Skip intra-retry when there is no hint (let caller/lockout apply 30s+ backoff)
+  // or when the hint exceeds the intra-retry window.
+  return hintMs === null || hintMs > INTRA_RETRY_MAX_HINT_MS;
 }
 
 /**

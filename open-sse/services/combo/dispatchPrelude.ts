@@ -17,6 +17,7 @@ import { DEFAULT_ORCHESTRATOR_STRATEGY } from "../../config/constants.ts";
 import { cloneForQuality } from "./preContentTransportFailure.ts";
 import { getCachedProviderPoolConnections } from "../providerConnectionPool.ts";
 import { isModelLocked } from "../accountFallback.ts";
+import { freeQuotaResetAt, isModelCircuitOpen } from "../modelCircuitBreaker.ts";
 import { normalizeRoutingStrategy } from "../../../src/shared/constants/routingStrategies.ts";
 import { getCircuitBreaker } from "../../../src/shared/utils/circuitBreaker";
 import { fisherYatesShuffle, getNextFromDeck } from "../../../src/shared/utils/shuffleDeck";
@@ -1613,6 +1614,7 @@ export async function tryOrchestrateDispatch(
 
     const cb = getCircuitBreaker(parsed.provider);
     if (cb && !cb.canExecute()) continue;
+    if (isModelCircuitOpen(parsed.provider, parsed.model, nowMs)) continue;
 
     let conns = providerConnsCache.get(parsed.provider);
     if (!conns) {
@@ -1636,6 +1638,7 @@ export async function tryOrchestrateDispatch(
           if (Number.isFinite(untilMs) && untilMs > nowMs) return false;
         }
         if (isModelLocked(parsed.provider, String(conn.id ?? ""), parsed.model)) return false;
+        if (freeQuotaResetAt(String(conn.id ?? ""), parsed.model, nowMs) > 0) return false;
         return true;
       });
       if (!hasHealthyConn) continue;
@@ -1644,6 +1647,9 @@ export async function tryOrchestrateDispatch(
     healthyTargets.push(target);
   }
 
+  // Fall back to all resolved targets when none are healthy — lets the orchestrator's
+  // own model-candidate escalation (inspectAndAdapt/runTaskDag) handle retries and
+  // provider switching instead of failing fast. Mirrors pre-circuit-breaker behavior.
   let effectiveTargets = healthyTargets.length > 0 ? healthyTargets : resolvedTargets;
   // Hard filter: never route images or other media to a model that cannot read them.
   const requirements = deriveRequestCompatibilityRequirements(body);
