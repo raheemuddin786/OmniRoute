@@ -1998,6 +1998,9 @@ async function handleSingleModelChat(
       trustedLiveTest: sNetTrustedLiveTest,
     });
     if (sNetJudgeRefusal) return sNetJudgeRefusal;
+    if (clientRawRequest && body && typeof body === "object") {
+      (body as Record<string, unknown>)._clientRawRequest = clientRawRequest;
+    }
     const sNetResponse = await handleComboChat({
       body,
       combo: redirectCombo,

@@ -1302,6 +1302,7 @@ function recordRuntimeUnitStickySuccess(args: {
 }
 
 type OrchestrateDispatchArgs = {
+  clientRawRequest?: { endpoint?: string };
   body: Record<string, unknown>;
   combo: ComboLike;
   config: ComboSetupConfig;
