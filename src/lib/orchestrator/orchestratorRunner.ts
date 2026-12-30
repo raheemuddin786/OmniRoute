@@ -1,3 +1,4 @@
+import { ROUTING_STRATEGY_VALUES } from "../../shared/constants/routingStrategies.ts";
 import { inspectAndAdapt } from "./responseAdapter.ts";
 import { selectToolsAndContext, type SelectedPayload } from "./toolContextSelector.ts";
 import type { CheckpointStore } from "./checkpointStore.ts";
@@ -112,6 +113,8 @@ export async function runTaskDag(options: RunDagOptions): Promise<OrchestratorRu
   };
 }
 
+const STRATEGY_NAMES = new Set<string>(ROUTING_STRATEGY_VALUES);
+
 async function executeTaskWithWatchdog(params: {
   runId: string;
   task: TaskNode;
@@ -134,10 +137,11 @@ async function executeTaskWithWatchdog(params: {
   } = params;
 
   const payload = selectToolsAndContext(task, availableTools, contextChunks);
-  const candidates =
+  const rawCandidates =
     task.modelCandidates && task.modelCandidates.length > 0
       ? task.modelCandidates
       : [task.preferredModel, ...(task.fallbackModel ? [task.fallbackModel] : [])];
+  const candidates = rawCandidates.filter((c) => Boolean(c) && !STRATEGY_NAMES.has(c));
   let candidateIndex = 0;
   let currentModel = candidates[0] ?? task.preferredModel;
   const maxAttempts = Math.max(task.maxRetries, candidates.length);

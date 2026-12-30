@@ -362,3 +362,54 @@ test("runTaskDag iterates through all modelCandidates beyond default maxRetries"
   assert.equal(res.checkpoints[tasks[0].id]?.modelUsed, "model-4");
   assert.equal(res.checkpoints[tasks[0].id]?.output?.content, "Success on fourth model");
 });
+
+test("runTaskDag skips strategy names in modelCandidates and falls back to preferredModel when needed", async () => {
+  const store = new InMemoryCheckpointStore();
+  const attemptedModels: string[] = [];
+
+  const res = await runTaskDag({
+    runId: "run-strategy-candidate",
+    tasks: [
+      {
+        id: "t1",
+        title: "Strategy candidate",
+        intent: "code",
+        prompt: "Do something",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 0,
+        preferredModel: "concrete-preferred",
+        modelCandidates: ["orchestrate", "concrete-candidate"],
+      },
+      {
+        id: "t2",
+        title: "Only strategy candidate",
+        intent: "code",
+        prompt: "Do something else",
+        dependencies: ["t1"],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 0,
+        preferredModel: "concrete-fallback",
+        modelCandidates: ["orchestrate"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: store,
+    executor: async ({ model }) => {
+      attemptedModels.push(model);
+      return {
+        ok: true,
+        content: `ok:${model}`,
+        modelUsed: model,
+      };
+    },
+  });
+
+  assert.equal(res.status, "completed");
+  assert.deepEqual(attemptedModels, ["concrete-candidate", "concrete-fallback"]);
+  assert.equal(res.checkpoints["t1"]?.modelUsed, "concrete-candidate");
+  assert.equal(res.checkpoints["t2"]?.modelUsed, "concrete-fallback");
+});
