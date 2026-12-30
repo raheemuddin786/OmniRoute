@@ -1621,8 +1621,43 @@ export async function tryOrchestrateDispatch(
       }
       const choice = data?.choices?.[0];
       const message = choice?.message;
-      const content = message?.content ?? "";
-      const rawToolCalls = message?.tool_calls;
+      let content = typeof message?.content === "string" ? message.content : "";
+      let rawToolCalls = message?.tool_calls;
+      let finishReason = choice?.finish_reason;
+
+      // Handle Anthropic-format JSON responses (e.g. when handleSingleModel translates to sourceFormat="claude")
+      const anthropicData = data as unknown as {
+        stop_reason?: string;
+        content?: Array<{
+          type?: string;
+          text?: string;
+          id?: string;
+          name?: string;
+          input?: Record<string, unknown>;
+        }>;
+      };
+      if (!choice && Array.isArray(anthropicData?.content)) {
+        content = anthropicData.content
+          .filter((b) => b?.type === "text" && typeof b.text === "string")
+          .map((b) => b.text!)
+          .join("");
+        const toolUseBlocks = anthropicData.content.filter(
+          (b) => b?.type === "tool_use" && typeof b.name === "string"
+        );
+        if (toolUseBlocks.length > 0) {
+          rawToolCalls = toolUseBlocks.map((b) => ({
+            id: b.id,
+            type: "function",
+            function: {
+              name: b.name!,
+              arguments: b.input ?? {},
+            },
+          }));
+        }
+        if (anthropicData.stop_reason) {
+          finishReason = anthropicData.stop_reason;
+        }
+      }
       const toolCalls = Array.isArray(rawToolCalls)
         ? rawToolCalls
             .filter((tc) => typeof tc?.function?.name === "string")
@@ -1650,7 +1685,7 @@ export async function tryOrchestrateDispatch(
         content: typeof content === "string" ? content : "",
         ...(toolCalls && toolCalls.length > 0 ? { toolCalls } : {}),
         ...(rawToolCalls && rawToolCalls.length > 0 ? { tool_calls: rawToolCalls } : {}),
-        ...(choice?.finish_reason ? { finish_reason: choice.finish_reason } : {}),
+        ...(finishReason ? { finish_reason: finishReason } : {}),
         modelUsed: data?.model || model,
       };
     } catch (err) {
