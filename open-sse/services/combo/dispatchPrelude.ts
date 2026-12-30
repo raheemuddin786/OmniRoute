@@ -1303,6 +1303,7 @@ function recordRuntimeUnitStickySuccess(args: {
 
 type OrchestrateDispatchArgs = {
   clientRawRequest?: { endpoint?: string };
+  sourceFormat?: string | null;
   body: Record<string, unknown>;
   combo: ComboLike;
   config: ComboSetupConfig;
@@ -1568,14 +1569,16 @@ export async function tryOrchestrateDispatch(
     );
   }
 
+  const endpoint = args.clientRawRequest?.endpoint;
   const isAnthropic =
-    (args as { clientRawRequest?: { endpoint?: string } }).clientRawRequest?.endpoint ===
-    "/v1/messages";
+    args.sourceFormat === "claude" ||
+    (typeof endpoint === "string" && endpoint.endsWith("/v1/messages"));
   const isStream = body.stream === true;
   const modelName = finalOutput.modelUsed || preferredModel;
   const hasToolCalls = Boolean(finalOutput.toolCalls?.length);
 
   if (isAnthropic) {
+    const anthropicMessageId = runId.startsWith("msg_") ? runId : `msg_${runId}`;
     const contentBlocks: Array<Record<string, unknown>> = [];
     if (finalOutput.content) {
       contentBlocks.push({ type: "text", text: finalOutput.content });
@@ -1603,7 +1606,7 @@ export async function tryOrchestrateDispatch(
       pushEvent("message_start", {
         type: "message_start",
         message: {
-          id: runId,
+          id: anthropicMessageId,
           type: "message",
           role: "assistant",
           model: modelName,
@@ -1657,7 +1660,7 @@ export async function tryOrchestrateDispatch(
 
     return new Response(
       JSON.stringify({
-        id: runId,
+        id: anthropicMessageId,
         type: "message",
         role: "assistant",
         model: modelName,

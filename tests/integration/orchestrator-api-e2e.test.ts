@@ -4,6 +4,7 @@ import { createOrchestrateHandler } from "../../src/app/api/v1/orchestrate/handl
 import { OrchestrateResponseSchema } from "../../src/app/api/v1/orchestrate/types.ts";
 import { createChatStepExecutor } from "../../src/lib/orchestrator/chatExecutor.ts";
 import { InMemoryCheckpointStore } from "../../src/lib/orchestrator/checkpointStore.ts";
+import { tryOrchestrateDispatch } from "../../open-sse/services/combo/dispatchPrelude.ts";
 
 test("POST /api/v1/orchestrate executes DAG, propagates prior outputs & tool calls, and returns valid response", async () => {
   const store = new InMemoryCheckpointStore();
@@ -230,4 +231,86 @@ test("POST /api/v1/orchestrate returns 400 on invalid request body", async () =>
     })
   );
   assert.equal(res.status, 400);
+});
+
+test("tryOrchestrateDispatch maps Claude Code /api/v1/messages requests to Anthropic message and SSE stream", async () => {
+  const combo = {
+    name: "orch-claude",
+    strategy: "orchestrate",
+    models: ["claude-sonnet-4-6"],
+    config: {
+      orchestrator: {
+        plannerModel: "claude-sonnet-4-6",
+        executorModel: "claude-sonnet-4-6",
+      },
+    },
+  };
+  const handleSingleModelWithTimeout = async () =>
+    Response.json({
+      id: "chatcmpl-mock",
+      model: "claude-sonnet-4-6",
+      choices: [
+        {
+          index: 0,
+          finish_reason: "stop",
+          message: { role: "assistant", content: "Hello from orchestrator" },
+        },
+      ],
+    });
+  const log = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
+
+  // 1. Non-streaming with sourceFormat: "claude" and /api/v1/messages
+  const jsonRes = await tryOrchestrateDispatch({
+    sourceFormat: "claude",
+    clientRawRequest: { endpoint: "/api/v1/messages" },
+    body: {
+      model: "orch-claude",
+      messages: [{ role: "user", content: "Say hi" }],
+      stream: false,
+    },
+    combo,
+    config: {},
+    strategy: "orchestrate",
+    handleSingleModelWithTimeout,
+    log,
+  });
+  assert.ok(jsonRes, "Expected orchestrate dispatch response");
+  assert.equal(jsonRes.status, 200);
+  const jsonBody = (await jsonRes.json()) as Record<string, unknown>;
+  assert.equal(jsonBody.type, "message");
+  assert.equal(jsonBody.role, "assistant");
+  assert.ok(typeof jsonBody.id === "string" && jsonBody.id.startsWith("msg_"));
+  assert.equal(jsonBody.choices, undefined);
+  assert.deepEqual(jsonBody.content, [{ type: "text", text: "Hello from orchestrator" }]);
+
+  // 2. Streaming with /api/v1/messages endpoint suffix (without sourceFormat)
+  const sseRes = await tryOrchestrateDispatch({
+    clientRawRequest: { endpoint: "/api/v1/messages" },
+    body: {
+      model: "orch-claude",
+      messages: [{ role: "user", content: "Say hi" }],
+      stream: true,
+    },
+    combo,
+    config: {},
+    strategy: "orchestrate",
+    handleSingleModelWithTimeout,
+    log,
+  });
+  assert.ok(sseRes, "Expected orchestrate streaming response");
+  assert.equal(sseRes.status, 200);
+  assert.equal(sseRes.headers.get("Content-Type"), "text/event-stream");
+  const sseText = await sseRes.text();
+  const blocks = sseText.trim().split("\n\n");
+  assert.ok(blocks.length >= 5, "Expected multiple Anthropic SSE event blocks");
+  for (const block of blocks) {
+    assert.match(block, /^event: [a-z_]+\ndata: \{/);
+  }
+  const firstData = JSON.parse(blocks[0].split("\ndata: ")[1]);
+  assert.equal(firstData.type, "message_start");
+  assert.ok(
+    typeof firstData.message?.id === "string" && firstData.message.id.startsWith("msg_"),
+    "Expected message_start.message.id to start with msg_"
+  );
+  assert.match(sseText, /event: message_stop\ndata: \{"type":"message_stop"\}/);
 });

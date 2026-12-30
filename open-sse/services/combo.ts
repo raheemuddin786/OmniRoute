@@ -1076,6 +1076,7 @@ async function handleComboChatInner({
         log,
         hiddenModelsByProvider,
         signal,
+        sourceFormat,
         clientRawRequest: (body as { _clientRawRequest?: { endpoint?: string } })._clientRawRequest,
       });
   if (orchestrateDispatch) return orchestrateDispatch;
