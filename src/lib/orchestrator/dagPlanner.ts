@@ -156,17 +156,28 @@ export function extractContextChunks(
   return chunks;
 }
 
-const INTENT_MODEL_PATTERNS: Record<TaskNode["intent"], RegExp[]> = {
-  code: [/\b(codex|coder|code)\b/i, /\b(sonnet|opus|claude)\b/i, /\b(deepseek|qwen)\b/i],
-  reasoning: [/\b(o1|o3|o4|r1|reason|thinking)\b/i, /\b(opus|pro)\b/i],
-  research: [/\b(sonar|perplexity|search)\b/i, /\b(gemini|pro|claude)\b/i],
-  vision: [/\b(vision|vl)\b/i, /\b(gemini|gpt-4o|claude|sonnet|opus)\b/i],
-  general: [],
-};
+function estimateContextLength(messages: RawChatMessage[]): number {
+  let total = 0;
+  for (const m of messages) {
+    total += extractTextContent(m?.content).length;
+  }
+  return total;
+}
+
+function isLightweightModel(candidate: string): boolean {
+  return /\b(mini|flash|haiku|nano|lite|8b|7b|3b|1b)\b/i.test(candidate);
+}
+
+function isHighCapabilityModel(candidate: string): boolean {
+  return /\b(opus|sonnet|pro|o1|o3|o4|r1|codex|coder|deepseek|gpt-4|gpt-5|claude)\b/i.test(
+    candidate
+  );
+}
 
 function selectModelForTask(
   intent: TaskNode["intent"],
   requiredTools: string[],
+  contextLength: number,
   modelCandidates: string[] | undefined,
   defaultPreferred: string,
   defaultFallback: string | undefined
@@ -175,22 +186,38 @@ function selectModelForTask(
     return { preferredModel: defaultPreferred, fallbackModel: defaultFallback };
   }
 
-  const patterns =
-    requiredTools.length > 0 && intent === "general"
-      ? INTENT_MODEL_PATTERNS.code
-      : INTENT_MODEL_PATTERNS[intent];
-
-  if (!patterns || patterns.length === 0) {
-    return { preferredModel: defaultPreferred, fallbackModel: defaultFallback };
-  }
+  const isHighStakes = intent !== "general" || requiredTools.length > 0 || contextLength > 12000;
 
   const scored = modelCandidates.map((candidate, index) => {
     let score = 0;
-    patterns.forEach((pattern, tierIdx) => {
-      if (pattern.test(candidate)) {
-        score += (patterns.length - tierIdx) * 10;
-      }
-    });
+    const lightweight = isLightweightModel(candidate);
+    const highCap = isHighCapabilityModel(candidate);
+
+    if (isHighStakes) {
+      if (highCap) score += 20;
+      if (!lightweight) score += 10;
+    } else {
+      // Short, general turns prefer fast/lightweight models
+      if (lightweight) score += 15;
+    }
+
+    // Bonus for explicit specialization when present
+    if (intent === "code" && /\b(codex|coder|code|sonnet|deepseek)\b/i.test(candidate)) {
+      score += 15;
+    } else if (
+      intent === "reasoning" &&
+      /\b(o1|o3|o4|r1|reason|thinking|opus)\b/i.test(candidate)
+    ) {
+      score += 15;
+    } else if (
+      intent === "research" &&
+      /\b(sonar|perplexity|search|gemini|pro)\b/i.test(candidate)
+    ) {
+      score += 15;
+    } else if (intent === "vision" && /\b(vision|vl|gemini|gpt-4o|claude)\b/i.test(candidate)) {
+      score += 15;
+    }
+
     return { candidate, score, index };
   });
 
@@ -236,6 +263,7 @@ export function planDag(input: DagPlannerInput): TaskNode[] {
     userPrompt = "Respond to the user request.";
   }
 
+  const contextLength = estimateContextLength(messages);
   const shouldDecompose =
     input.decompose === true ||
     (!input.interactive && !isInteractiveToolTurn(messages, input.endpointPath));
@@ -248,6 +276,7 @@ export function planDag(input: DagPlannerInput): TaskNode[] {
     const { preferredModel: taskModel, fallbackModel: taskFallback } = selectModelForTask(
       intent,
       requiredTools,
+      contextLength,
       modelCandidates,
       preferredModel,
       fallbackModel
