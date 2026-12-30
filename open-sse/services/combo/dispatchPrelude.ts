@@ -1353,9 +1353,41 @@ export async function tryOrchestrateDispatch(
     hiddenModelsByProvider
   );
 
-  const preferredModel = resolvedTargets[0]?.modelStr || DEFAULT_ORCHESTRATOR_STRATEGY;
-  const fallbackModel = resolvedTargets[1]?.modelStr;
-  const modelCandidates = resolvedTargets.map((t) => t.modelStr);
+  const nowMs = Date.now();
+  const healthyTargets = resolvedTargets.filter((target) => {
+    const parsed = parseModel(target.modelStr);
+    if (!parsed?.provider || !parsed?.model) return true;
+
+    const cb = getCircuitBreaker(parsed.provider);
+    if (cb && !cb.canExecute()) return false;
+
+    const conns = getCachedProviderPoolConnections(parsed.provider);
+    if (Array.isArray(conns) && conns.length > 0) {
+      const hasHealthyConn = conns.some((conn) => {
+        if (conn.isActive === false) return false;
+        if (
+          typeof conn.testStatus === "string" &&
+          (TERMINAL_PIN_STATUSES as ReadonlySet<string>).has(conn.testStatus)
+        ) {
+          return false;
+        }
+        if (conn.rateLimitedUntil) {
+          const untilMs = new Date(conn.rateLimitedUntil).getTime();
+          if (Number.isFinite(untilMs) && untilMs > nowMs) return false;
+        }
+        if (isModelLocked(parsed.provider, conn.id, parsed.model)) return false;
+        return true;
+      });
+      if (!hasHealthyConn) return false;
+    }
+
+    return true;
+  });
+
+  const effectiveTargets = healthyTargets.length > 0 ? healthyTargets : resolvedTargets;
+  const preferredModel = effectiveTargets[0]?.modelStr || DEFAULT_ORCHESTRATOR_STRATEGY;
+  const fallbackModel = effectiveTargets[1]?.modelStr;
+  const modelCandidates = effectiveTargets.map((t) => t.modelStr);
 
   const messages = Array.isArray(body.messages) ? (body.messages as RawChatMessage[]) : [];
   const tools = Array.isArray(body.tools) ? (body.tools as RawToolDefinition[]) : [];
@@ -1396,14 +1428,23 @@ export async function tryOrchestrateDispatch(
     };
 
     if (payload.tools.length > 0) {
-      stepBody.tools = payload.tools.map((t) => ({
-        type: "function",
-        function: {
-          name: t.name,
-          description: t.description,
-          parameters: t.parameters ?? { type: "object", properties: {} },
-        },
-      }));
+      const rawToolsByName = new Map(
+        tools
+          .map((rt) => [rt.function?.name ?? rt.name, rt] as const)
+          .filter(([name]) => Boolean(name))
+      );
+      stepBody.tools = payload.tools.map((t) => {
+        const original = rawToolsByName.get(t.name);
+        if (original) return original;
+        return {
+          type: "function",
+          function: {
+            name: t.name,
+            description: t.description,
+            parameters: t.parameters ?? { type: "object", properties: {} },
+          },
+        };
+      });
     }
 
     try {
@@ -1414,7 +1455,13 @@ export async function tryOrchestrateDispatch(
           (errBody as { error?: { message?: string }; message?: string } | null)?.error?.message ||
           (errBody as { message?: string } | null)?.message ||
           `HTTP ${response.status}`;
-        return { ok: false, content: "", error: errMsg.slice(0, 500), modelUsed: model };
+        return {
+          ok: false,
+          content: "",
+          error: errMsg.slice(0, 500),
+          errorStatus: response.status,
+          modelUsed: model,
+        };
       }
 
       const data = (await response.json()) as {
@@ -1479,6 +1526,7 @@ export async function tryOrchestrateDispatch(
     contextChunks,
     checkpointStore,
     executor,
+    maxConcurrency: Math.min(2, Math.max(1, effectiveTargets.length)),
     signal,
   });
 
@@ -1486,14 +1534,23 @@ export async function tryOrchestrateDispatch(
   const finalOutput = lastTask ? runResult.checkpoints[lastTask.id]?.output : undefined;
 
   if (!finalOutput) {
+    const failedTask = [...tasks]
+      .reverse()
+      .find((t) => runResult.checkpoints[t.id]?.output && !runResult.checkpoints[t.id]?.output?.ok);
+    const failedOutput = failedTask ? runResult.checkpoints[failedTask.id]?.output : undefined;
+    const status =
+      failedOutput?.errorStatus && failedOutput.errorStatus >= 400 ? failedOutput.errorStatus : 502;
+    const message =
+      failedOutput?.error || `Orchestrator run ${runId} finished with status ${runResult.status}`;
+
     return new Response(
       JSON.stringify({
         error: {
-          message: `Orchestrator run ${runId} finished with status ${runResult.status}`,
+          message,
           type: "orchestrator_error",
         },
       }),
-      { status: 502, headers: { "Content-Type": "application/json" } }
+      { status, headers: { "Content-Type": "application/json" } }
     );
   }
 

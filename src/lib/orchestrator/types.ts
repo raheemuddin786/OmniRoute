@@ -47,6 +47,7 @@ export interface StepResponse {
   finish_reason?: string;
   truncated?: boolean;
   error?: string;
+  errorStatus?: number;
   modelUsed: string;
 }
 

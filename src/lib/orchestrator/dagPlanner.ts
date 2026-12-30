@@ -27,6 +27,9 @@ export interface DagPlannerInput {
   preferredModel?: string;
   fallbackModel?: string;
   modelCandidates?: string[];
+  interactive?: boolean;
+  endpointPath?: string | null;
+  decompose?: boolean;
 }
 
 function extractTextContent(content: unknown): string {
@@ -69,6 +72,23 @@ function matchRequiredTools(prompt: string, tools: ToolSpec[]): string[] {
   return tools.filter((tool) => lower.includes(tool.name.toLowerCase())).map((tool) => tool.name);
 }
 
+function isInteractiveToolTurn(messages: RawChatMessage[], endpointPath?: string | null): boolean {
+  if (endpointPath === "/v1/messages") return true;
+  return messages.some((msg) => {
+    if (msg?.role === "assistant" || msg?.role === "tool") return true;
+    if (Array.isArray(msg?.content)) {
+      return msg.content.some(
+        (part) =>
+          part &&
+          typeof part === "object" &&
+          "type" in part &&
+          (part.type === "tool_use" || part.type === "tool_result")
+      );
+    }
+    return false;
+  });
+}
+
 function splitIntoSubtasks(prompt: string): string[] {
   // Check for numbered list items (e.g. "1. Do A\n2. Do B")
   const numberedLines = prompt
@@ -78,16 +98,6 @@ function splitIntoSubtasks(prompt: string): string[] {
 
   if (numberedLines.length >= 2) {
     return numberedLines.map((line) => line.replace(/^\d+[.)]\s+/, "").trim());
-  }
-
-  // Check for explicit sequential connectors ("then", "after that", "next")
-  const sequentialParts = prompt
-    .split(/\b(?:and\s+then|then|after\s+that)\b/i)
-    .map((part) => part.replace(/^[,;\s]+|[,;\s]+$/g, "").trim())
-    .filter((part) => part.length > 0);
-
-  if (sequentialParts.length >= 2) {
-    return sequentialParts;
   }
 
   return [prompt];
@@ -179,7 +189,10 @@ export function planDag(input: DagPlannerInput): TaskNode[] {
     userPrompt = "Respond to the user request.";
   }
 
-  const subtasks = splitIntoSubtasks(userPrompt);
+  const shouldDecompose =
+    input.decompose === true ||
+    (!input.interactive && !isInteractiveToolTurn(messages, input.endpointPath));
+  const subtasks = shouldDecompose ? splitIntoSubtasks(userPrompt) : [userPrompt];
   return subtasks.map((subtask, index) => {
     const id = `task-${index + 1}`;
     const title = subtask.length > 60 ? `${subtask.slice(0, 57)}...` : subtask;

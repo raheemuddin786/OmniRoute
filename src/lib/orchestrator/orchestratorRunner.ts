@@ -146,6 +146,7 @@ async function executeTaskWithWatchdog(params: {
   let currentModel = candidates[0] ?? task.preferredModel;
   const maxAttempts = Math.max(task.maxRetries, candidates.length);
   let attempt = 0;
+  let lastOutput: StepResponse | undefined;
 
   while (attempt <= maxAttempts) {
     if (parentSignal?.aborted) {
@@ -165,6 +166,7 @@ async function executeTaskWithWatchdog(params: {
         priorOutputs: completedOutputs,
         signal: controller.signal,
       });
+      lastOutput = response;
     } catch (err) {
       const timedOut = controller.signal.aborted && !parentSignal?.aborted;
       response = {
@@ -218,6 +220,7 @@ async function executeTaskWithWatchdog(params: {
         status: response.error === "watchdog_timeout" ? "timed_out" : "failed",
         attempt,
         modelUsed: currentModel,
+        output: response,
         error: decision.reason,
         updatedAt: new Date().toISOString(),
       };
@@ -234,7 +237,8 @@ async function executeTaskWithWatchdog(params: {
     status: "failed",
     attempt,
     modelUsed: currentModel,
-    error: "retries_exhausted",
+    ...(lastOutput ? { output: lastOutput } : {}),
+    error: lastOutput?.error || "retries_exhausted",
     updatedAt: new Date().toISOString(),
   };
   await checkpointStore.set(fallbackRecord);
