@@ -184,7 +184,9 @@ async function executeTaskWithWatchdog(params: {
     }
 
     const hasNextCandidate = candidateIndex + 1 < candidates.length;
-    const decision = inspectAndAdapt(response, attempt, maxAttempts, hasNextCandidate);
+    const decision = inspectAndAdapt(response, attempt, maxAttempts, hasNextCandidate, {
+      requiresToolCall: task.requiredTools.length > 0,
+    });
     if (decision.action === "advance") {
       const record: CheckpointRecord = {
         runId,

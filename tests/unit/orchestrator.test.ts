@@ -141,7 +141,15 @@ test("runTaskDag executes parallel tasks, handles watchdog timeout + model escal
       checkpointStore: store,
       executor: async ({ task, model }) => {
         executed.push(`${task.id}:${model}`);
-        return { ok: true, content: `done:${task.id}`, modelUsed: model };
+        return {
+          ok: true,
+          content: `done:${task.id}`,
+          toolCalls:
+            task.requiredTools.length > 0
+              ? [{ name: task.requiredTools[0], arguments: {} }]
+              : undefined,
+          modelUsed: model,
+        };
       },
     });
 
@@ -495,4 +503,40 @@ test("planDag detects stack traces as code intent", async () => {
   });
 
   assert.equal(tasks[0].intent, "code");
+});
+
+test("inspectAndAdapt escalates when requiresToolCall is true and model returns a short text stub without tool calls", async () => {
+  const { inspectAndAdapt } = await import("../../src/lib/orchestrator/responseAdapter.ts");
+
+  const decision = inspectAndAdapt(
+    {
+      ok: true,
+      content: "Checking staged git changes.",
+      finish_reason: "stop",
+      modelUsed: "gemini-3.6-flash",
+    },
+    0,
+    2,
+    true,
+    { requiresToolCall: true }
+  );
+
+  assert.equal(decision.action, "escalate_model");
+  assert.equal(decision.reason, "missing_tool_call");
+
+  const abortDecision = inspectAndAdapt(
+    {
+      ok: true,
+      content: "Checking staged git changes.",
+      finish_reason: "stop",
+      modelUsed: "gemini-3.6-flash",
+    },
+    2,
+    2,
+    false,
+    { requiresToolCall: true }
+  );
+
+  assert.equal(abortDecision.action, "abort");
+  assert.equal(abortDecision.reason, "missing_tool_call");
 });

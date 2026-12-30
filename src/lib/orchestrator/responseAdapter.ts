@@ -15,13 +15,27 @@ export function inspectAndAdapt(
   response: StepResponse,
   attempt: number,
   maxRetries: number,
-  hasFallbackModel: boolean
+  hasFallbackModel: boolean,
+  options?: { requiresToolCall?: boolean }
 ): AdaptDecision {
+  const hasToolCalls =
+    (response.toolCalls?.length ?? 0) > 0 || (response.tool_calls?.length ?? 0) > 0;
+
   if (
+    options?.requiresToolCall &&
     response.ok &&
-    !response.truncated &&
-    (response.content.trim().length > 0 || (response.toolCalls?.length ?? 0) > 0)
+    !hasToolCalls &&
+    response.content.trim().length < 80
   ) {
+    if (hasFallbackModel) {
+      return { action: "escalate_model", reason: "missing_tool_call" };
+    }
+    return attempt >= maxRetries
+      ? { action: "abort", reason: "missing_tool_call" }
+      : { action: "retry_same", reason: "missing_tool_call" };
+  }
+
+  if (response.ok && !response.truncated && (response.content.trim().length > 0 || hasToolCalls)) {
     return { action: "advance", reason: "valid_response" };
   }
 
