@@ -314,3 +314,53 @@ test("tryOrchestrateDispatch maps Claude Code /api/v1/messages requests to Anthr
   );
   assert.match(sseText, /event: message_stop\ndata: \{"type":"message_stop"\}/);
 });
+
+test("tryOrchestrateDispatch extracts content from streaming (text/event-stream) upstream response", async () => {
+  const combo = {
+    name: "orch-sse-upstream",
+    strategy: "orchestrate",
+    models: ["claude-sonnet-4-6"],
+    config: {
+      orchestrator: {
+        plannerModel: "claude-sonnet-4-6",
+        executorModel: "claude-sonnet-4-6",
+      },
+    },
+  };
+  const sseChunks = [
+    `data: ${JSON.stringify({ id: "chatcmpl-1", model: "claude-sonnet-4-6", choices: [{ index: 0, delta: { role: "assistant", content: "Hello " } }] })}\n\n`,
+    `data: ${JSON.stringify({ id: "chatcmpl-1", model: "claude-sonnet-4-6", choices: [{ index: 0, delta: { content: "from SSE!" }, finish_reason: "stop" }] })}\n\n`,
+    `data: [DONE]\n\n`,
+  ].join("");
+
+  const handleSingleModelWithTimeout = async (stepBody: Record<string, unknown>) => {
+    assert.equal(stepBody.stream, false);
+    return new Response(sseChunks, {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+    });
+  };
+  const log = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
+
+  const res = await tryOrchestrateDispatch({
+    sourceFormat: "claude",
+    clientRawRequest: { endpoint: "/api/v1/messages" },
+    body: {
+      model: "orch-sse-upstream",
+      messages: [{ role: "user", content: "Say hi" }],
+      stream: false,
+    },
+    combo,
+    config: {},
+    strategy: "orchestrate",
+    handleSingleModelWithTimeout,
+    log,
+  });
+
+  assert.ok(res, "Expected orchestrate dispatch response");
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as Record<string, unknown>;
+  assert.equal(body.type, "message");
+  assert.equal(body.role, "assistant");
+  assert.deepEqual(body.content, [{ type: "text", text: "Hello from SSE!" }]);
+});

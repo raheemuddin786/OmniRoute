@@ -1316,6 +1316,123 @@ type OrchestrateDispatchArgs = {
 };
 
 /**
+ * Parse an SSE (`text/event-stream`) response body into a standard chat-completion shape
+ * so the orchestrator executor can handle providers that stream even when `stream: false`.
+ */
+function parseSseToChatCompletion(sseText: string, fallbackModel: string) {
+  let content = "";
+  let finishReason: string | undefined;
+  let model = fallbackModel;
+  const toolCallsMap = new Map<
+    number,
+    { id?: string; type?: string; function: { name: string; arguments: string } }
+  >();
+
+  for (const rawLine of sseText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("data:")) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(payload) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    if (typeof parsed.model === "string" && parsed.model) {
+      model = parsed.model;
+    } else if (
+      parsed.message &&
+      typeof (parsed.message as { model?: unknown }).model === "string"
+    ) {
+      model = (parsed.message as { model: string }).model;
+    }
+
+    // OpenAI chat completion SSE chunk
+    const choices = parsed.choices as
+      | Array<{
+          finish_reason?: string;
+          delta?: {
+            content?: string | null;
+            tool_calls?: Array<{
+              index?: number;
+              id?: string;
+              type?: string;
+              function?: { name?: string; arguments?: string };
+            }>;
+          };
+          message?: {
+            content?: string | null;
+            tool_calls?: Array<{
+              id?: string;
+              type?: string;
+              function?: { name?: string; arguments?: string };
+            }>;
+          };
+        }>
+      | undefined;
+
+    const choice = choices?.[0];
+    if (choice) {
+      if (choice.finish_reason) finishReason = choice.finish_reason;
+      const deltaContent = choice.delta?.content ?? choice.message?.content;
+      if (typeof deltaContent === "string") {
+        content += deltaContent;
+      }
+      const deltaTools = choice.delta?.tool_calls ?? choice.message?.tool_calls;
+      if (Array.isArray(deltaTools)) {
+        deltaTools.forEach((tc, idx) => {
+          const index = "index" in tc && typeof tc.index === "number" ? tc.index : idx;
+          const existing = toolCallsMap.get(index) ?? {
+            id: tc.id,
+            type: tc.type ?? "function",
+            function: { name: "", arguments: "" },
+          };
+          if (tc.id) existing.id = tc.id;
+          if (tc.type) existing.type = tc.type;
+          if (tc.function?.name) existing.function.name += tc.function.name;
+          if (tc.function?.arguments) existing.function.arguments += tc.function.arguments;
+          toolCallsMap.set(index, existing);
+        });
+      }
+      continue;
+    }
+
+    // Anthropic SSE chunk fallback
+    if (parsed.type === "content_block_delta") {
+      const delta = parsed.delta as { type?: string; text?: string } | undefined;
+      if (delta?.type === "text_delta" && typeof delta.text === "string") {
+        content += delta.text;
+      }
+    } else if (parsed.type === "message_delta") {
+      const delta = parsed.delta as { stop_reason?: string } | undefined;
+      if (typeof delta?.stop_reason === "string") {
+        finishReason = delta.stop_reason;
+      }
+    }
+  }
+
+  const toolCalls = Array.from(toolCallsMap.entries())
+    .sort(([a], [b]) => a - b)
+    .map(([, tc]) => tc);
+
+  return {
+    model,
+    choices: [
+      {
+        ...(finishReason ? { finish_reason: finishReason } : {}),
+        message: {
+          content,
+          ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+        },
+      },
+    ],
+  };
+}
+
+/**
  * Dispatch an `orchestrate` combo by planning a TaskNode DAG from `messages[]` + `tools[]`
  * and executing it through `runTaskDag` using `handleSingleModelWithTimeout`.
  */
@@ -1480,7 +1597,8 @@ export async function tryOrchestrateDispatch(
         };
       }
 
-      const data = (await response.json()) as {
+      const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+      let data: {
         model?: string;
         choices?: Array<{
           finish_reason?: string;
@@ -1494,6 +1612,13 @@ export async function tryOrchestrateDispatch(
           };
         }>;
       };
+
+      if (contentType.includes("text/event-stream")) {
+        const sseText = await response.text();
+        data = parseSseToChatCompletion(sseText, model);
+      } else {
+        data = (await response.json()) as typeof data;
+      }
       const choice = data?.choices?.[0];
       const message = choice?.message;
       const content = message?.content ?? "";
@@ -1530,6 +1655,7 @@ export async function tryOrchestrateDispatch(
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      log.error?.("COMBO", `Orchestrate step ${task.id} (${model}) failed: ${msg}`);
       return { ok: false, content: "", error: msg.slice(0, 500), modelUsed: model };
     }
   };
