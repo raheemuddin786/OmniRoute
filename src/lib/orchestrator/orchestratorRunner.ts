@@ -216,7 +216,18 @@ async function executeTaskWithWatchdog(params: {
     }
 
     if (decision.action === "escalate_model" && hasNextCandidate) {
-      candidateIndex += 1;
+      const isProviderCircuitOpen = /circuit breaker/i.test(response.error ?? "");
+      const failedProvider = currentModel.includes("/") ? currentModel.split("/")[0] : "";
+      let nextIndex = candidateIndex + 1;
+      if (isProviderCircuitOpen && failedProvider) {
+        const diverseIndex = candidates.findIndex(
+          (c, idx) => idx > candidateIndex && !c.startsWith(`${failedProvider}/`)
+        );
+        if (diverseIndex !== -1) {
+          nextIndex = diverseIndex;
+        }
+      }
+      candidateIndex = nextIndex;
       currentModel = candidates[candidateIndex];
     } else if (decision.action === "abort") {
       const record: CheckpointRecord = {

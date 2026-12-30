@@ -387,7 +387,7 @@ test("runTaskDag skips strategy names in modelCandidates and falls back to prefe
         requiredTools: [],
         timeoutMs: 5000,
         maxRetries: 0,
-        preferredModel: "concrete-preferred",
+        preferredModel: "orchestrate",
         modelCandidates: ["orchestrate", "concrete-candidate"],
       },
       {
@@ -539,4 +539,101 @@ test("inspectAndAdapt escalates when requiresToolCall is true and model returns 
 
   assert.equal(abortDecision.action, "abort");
   assert.equal(abortDecision.reason, "missing_tool_call");
+});
+
+test("runTaskDag skips same-provider candidates on 503 circuit breaker and switches provider", async () => {
+  const { runTaskDag } = await import("../../src/lib/orchestrator/orchestratorRunner.ts");
+  const { InMemoryCheckpointStore } = await import("../../src/lib/orchestrator/checkpointStore.ts");
+
+  const tried: string[] = [];
+  const res = await runTaskDag({
+    runId: "run-cb-diverse",
+    tasks: [
+      {
+        id: "t1",
+        title: "Tool task",
+        intent: "code",
+        prompt: "Check weather",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 0,
+        preferredModel: "gemini/gemini-3.8-flash",
+        fallbackModel: "gemini/gemini-3.6-flash",
+        modelCandidates: [
+          "gemini/gemini-3.8-flash",
+          "gemini/gemini-3.6-flash",
+          "cohere/command-a-reasoning-08-2025",
+        ],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried.push(model);
+      if (model.startsWith("gemini/")) {
+        return {
+          ok: false,
+          content: "",
+          error: "Provider gemini circuit breaker is open",
+          errorStatus: 503,
+          modelUsed: model,
+        };
+      }
+      return { ok: true, content: "recovered", modelUsed: model };
+    },
+  });
+
+  assert.equal(res.status, "completed");
+  assert.equal(tried.includes("gemini/gemini-3.6-flash"), false);
+  assert.equal(tried[tried.length - 1], "cohere/command-a-reasoning-08-2025");
+});
+
+test("runTaskDag tries next same-provider model on 429 rate limit", async () => {
+  const { runTaskDag } = await import("../../src/lib/orchestrator/orchestratorRunner.ts");
+  const { InMemoryCheckpointStore } = await import("../../src/lib/orchestrator/checkpointStore.ts");
+
+  const tried: string[] = [];
+  const res = await runTaskDag({
+    runId: "run-429-same-provider",
+    tasks: [
+      {
+        id: "t1",
+        title: "Basic task",
+        intent: "general",
+        prompt: "Hello",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 2,
+        preferredModel: "gemini/gemini-3.8-flash",
+        fallbackModel: "gemini/gemini-3.6-flash",
+        modelCandidates: [
+          "gemini/gemini-3.8-flash",
+          "gemini/gemini-3.6-flash",
+          "cohere/command-a-reasoning-08-2025",
+        ],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried.push(model);
+      if (model === "gemini/gemini-3.8-flash") {
+        return {
+          ok: false,
+          content: "",
+          error: "Rate limit exceeded",
+          errorStatus: 429,
+          modelUsed: model,
+        };
+      }
+      return { ok: true, content: "ok", modelUsed: model };
+    },
+  });
+
+  assert.equal(res.status, "completed");
+  assert.deepEqual(tried, ["gemini/gemini-3.8-flash", "gemini/gemini-3.6-flash"]);
 });

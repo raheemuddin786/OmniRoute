@@ -442,6 +442,7 @@ export function planDag(input: DagPlannerInput): TaskNode[] {
     const title = subtask.length > 60 ? `${subtask.slice(0, 57)}...` : subtask;
     const intent = inferIntent(subtask, hasImages);
     const requiredTools = matchRequiredTools(subtask, toolSpecs);
+    let rankedModels: string[] | undefined;
     let selection: { preferredModel: string; fallbackModel?: string };
     if (tiers || pick) {
       const { tier, reason } = chooseTier(
@@ -457,6 +458,7 @@ export function planDag(input: DagPlannerInput): TaskNode[] {
         ? pick(tier, struggle !== null, hasImages)
         : [pickTierModel(tier, tiers as RouteTiers, healthy, knownModels ?? healthy)];
       const [model, next] = ranked;
+      rankedModels = ranked;
       selection = { preferredModel: model, ...(next ? { fallbackModel: next } : {}) };
       onRoute?.({ tier, reason, model });
     } else {
@@ -479,12 +481,32 @@ export function planDag(input: DagPlannerInput): TaskNode[] {
       requiredTools,
       preferredModel: taskModel,
       ...(taskFallback ? { fallbackModel: taskFallback } : {}),
-      // Tier mode pins the runner to the chosen model so it cannot escalate elsewhere.
-      ...(tiers || pick
-        ? { modelCandidates: taskFallback ? [taskModel, taskFallback] : [taskModel] }
-        : modelCandidates && modelCandidates.length > 0
-          ? { modelCandidates }
-          : {}),
+      // Tier mode pins the runner to the chosen model; dynamic mode (`pick`) keeps top 10 + 1 per distinct provider.
+      ...(pick && rankedModels
+        ? {
+            modelCandidates: Array.from(
+              new Set([
+                ...rankedModels.slice(0, 10),
+                ...(() => {
+                  const seenProviders = new Set<string>();
+                  const diverse: string[] = [];
+                  for (const m of rankedModels) {
+                    const p = m.includes("/") ? m.split("/")[0] : m;
+                    if (!seenProviders.has(p)) {
+                      seenProviders.add(p);
+                      diverse.push(m);
+                    }
+                  }
+                  return diverse;
+                })(),
+              ])
+            ),
+          }
+        : tiers
+          ? { modelCandidates: taskFallback ? [taskModel, taskFallback] : [taskModel] }
+          : modelCandidates && modelCandidates.length > 0
+            ? { modelCandidates }
+            : {}),
     });
   });
 }

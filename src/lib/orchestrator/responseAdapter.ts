@@ -39,6 +39,16 @@ export function inspectAndAdapt(
     return { action: "advance", reason: "valid_response" };
   }
 
+  if (
+    !response.ok &&
+    hasFallbackModel &&
+    (response.errorStatus === 503 ||
+      response.errorStatus === 429 ||
+      /circuit breaker/i.test(response.error ?? ""))
+  ) {
+    return { action: "escalate_model", reason: response.error ?? "provider_unavailable" };
+  }
+
   if (attempt >= maxRetries) {
     return hasFallbackModel
       ? { action: "escalate_model", reason: response.error ?? "max_retries_exceeded" }
