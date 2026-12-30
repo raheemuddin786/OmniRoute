@@ -413,3 +413,86 @@ test("runTaskDag skips strategy names in modelCandidates and falls back to prefe
   assert.equal(res.checkpoints["t1"]?.modelUsed, "concrete-candidate");
   assert.equal(res.checkpoints["t2"]?.modelUsed, "concrete-fallback");
 });
+
+test("planDag prioritizes vision over reasoning/code and detects image_url/image parts", async () => {
+  const { planDag } = await import("../../src/lib/orchestrator/dagPlanner.ts");
+
+  const diagramTasks = planDag({
+    messages: [{ role: "user", content: "analyze this diagram" }],
+  });
+  assert.equal(diagramTasks[0].intent, "vision");
+
+  const screenshotTasks = planDag({
+    messages: [{ role: "user", content: "fix this screenshot" }],
+  });
+  assert.equal(screenshotTasks[0].intent, "vision");
+
+  const imagePartTasks = planDag({
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "what is this?" },
+          { type: "image_url", image_url: { url: "https://example.com/a.png" } },
+        ],
+      },
+    ],
+  });
+  assert.equal(imagePartTasks[0].intent, "vision");
+});
+
+test("planDag uses tightened intent regexes without false-positive code/research matches", async () => {
+  const { planDag } = await import("../../src/lib/orchestrator/dagPlanner.ts");
+
+  const explainTasks = planDag({
+    messages: [{ role: "user", content: "explain this function" }],
+  });
+  assert.equal(explainTasks[0].intent, "reasoning");
+
+  const generalTasks = planDag({
+    messages: [{ role: "user", content: "why is the sky blue?" }],
+  });
+  assert.equal(generalTasks[0].intent, "general");
+
+  const codeFenceTasks = planDag({
+    messages: [{ role: "user", content: "```ts\nconst x = 1;\n```" }],
+  });
+  assert.equal(codeFenceTasks[0].intent, "code");
+});
+
+test("planDag matches tools by description and tags as well as name", async () => {
+  const { planDag } = await import("../../src/lib/orchestrator/dagPlanner.ts");
+
+  const tasks = planDag({
+    messages: [{ role: "user", content: "Check the weather forecast in Tokyo" }],
+    tools: [
+      {
+        name: "get_forecast",
+        description: "Fetches current weather forecast for a city",
+        tags: ["weather"],
+      },
+      {
+        name: "query_db",
+        description: "Runs a SQL query",
+        tags: ["database"],
+      },
+    ],
+  });
+
+  assert.deepEqual(tasks[0].requiredTools, ["get_forecast"]);
+});
+
+test("planDag detects stack traces as code intent", async () => {
+  const { planDag } = await import("../../src/lib/orchestrator/dagPlanner.ts");
+
+  const tasks = planDag({
+    messages: [
+      {
+        role: "user",
+        content: "TypeError: x is not a function\n    at Object.<anonymous> (app.ts:12:5)",
+      },
+    ],
+  });
+
+  assert.equal(tasks[0].intent, "code");
+});

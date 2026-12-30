@@ -33,7 +33,18 @@ import {
   planDag,
   type RawChatMessage,
   type RawToolDefinition,
+  type RouteTiers,
+  TierUnavailableError,
 } from "../../../src/lib/orchestrator/dagPlanner.ts";
+import {
+  estimateRequestTokens,
+  rankCandidates,
+} from "../../../src/lib/orchestrator/dynamicRouter.ts";
+import {
+  checkRequestCapabilityFit,
+  deriveRequestCapabilityRequirements,
+} from "../../../src/shared/constants/capabilities/capabilityFilter.ts";
+import { getModelPricing } from "../providerCostData.ts";
 import { InMemoryCheckpointStore } from "../../../src/lib/orchestrator/checkpointStore.ts";
 import { runTaskDag, type StepExecutor } from "../../../src/lib/orchestrator/orchestratorRunner.ts";
 import type { resolveComboSetupConfig } from "../comboConfig.ts";
@@ -1313,7 +1324,101 @@ type OrchestrateDispatchArgs = {
   log: ComboLogger;
   hiddenModelsByProvider?: HiddenModelsByProvider;
   signal?: AbortSignal;
+  apiKeyAllowedConnections?: string[] | null;
 };
+
+type ModelBinding = { connectionId?: string; allowedConnectionIds?: string[] };
+
+/**
+ * Build a picker over every chat model reachable through active connections
+ * (same pool as `auto/`), plus the account binding each model must be sent with.
+ */
+async function buildDynamicPicker(
+  body: Record<string, unknown>,
+  allowed: string[] | null | undefined,
+  hiddenModelsByProvider: HiddenModelsByProvider | undefined,
+  log: ComboLogger
+) {
+  const { prepareVirtualAutoComboInputs, selectVirtualAutoCandidatePool } =
+    await import("../autoCombo/virtualFactory.ts");
+  const { getTaskFitness } = await import("../autoCombo/taskFitness.ts");
+  const prepared = await prepareVirtualAutoComboInputs({ includeResolvedCapabilities: true });
+  const { effectivePool } = await selectVirtualAutoCandidatePool(prepared);
+
+  const bindings = new Map<string, ModelBinding>();
+  const requirements = deriveRequestCompatibilityRequirements(body);
+  const fitRequirements = deriveRequestCapabilityRequirements(body);
+  const pool = effectivePool.flatMap((c) => {
+    const ids = c.allowedConnectionIds ?? (c.connectionId ? [c.connectionId] : []);
+    const usableIds = allowed?.length ? ids.filter((id) => allowed.includes(id)) : ids;
+    if (allowed?.length && usableIds.length === 0) return [];
+    const breaker = getCircuitBreaker(c.provider);
+    if (breaker && !breaker.canExecute()) return [];
+    if (!isComboModelVisible(c.modelStr, null, hiddenModelsByProvider)) return [];
+    if (usableIds.length > 0 && usableIds.every((id) => isModelLocked(c.provider, id, c.model))) {
+      return [];
+    }
+    bindings.set(c.modelStr, {
+      ...(c.connectionId ? { connectionId: c.connectionId } : {}),
+      ...(usableIds.length > 0 ? { allowedConnectionIds: usableIds } : {}),
+    });
+    const capabilities = getResolvedModelCapabilities({ provider: c.provider, model: c.model });
+    // Tools (including emulated), structured output, vision and input limits.
+    if (!checkRequestCapabilityFit(capabilities, fitRequirements, c.provider).compatible) return [];
+    const price = getModelPricing(c.provider, c.model);
+    return [
+      {
+        source: c,
+        // Weighted toward input, which dominates agent traffic.
+        cost: price.inputCostPer1M + 0.2 * price.outputCostPer1M,
+        canReadMedia:
+          !hasMediaRequirements(requirements) ||
+          !isVisionIncompatibleTarget(
+            {
+              provider: c.provider,
+              providerId: c.provider,
+              modelStr: c.modelStr,
+              connectionId: c.connectionId,
+            },
+            requirements
+          ),
+      },
+    ];
+  });
+
+  const maxOutput = Number(body.max_tokens ?? body.max_completion_tokens) || 4096;
+  const requiredTokens = Math.ceil(estimateRequestTokens(body) * 1.2) + maxOutput;
+  const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+
+  const pick = (tier: "basic" | "coding" | "reasoning", struggling: boolean): string[] => {
+    const taskType = tier === "coding" ? "coding" : tier === "reasoning" ? "analysis" : "default";
+    const ranked = rankCandidates(
+      pool.map(({ source, cost, canReadMedia }) => ({
+        modelStr: source.modelStr,
+        costPer1MTokens: cost,
+        contextLength: source.resolvedContextLength ?? null,
+        reasoning: source.resolvedReasoning === true,
+        toolCalling: true, // already enforced by the capability fit above
+        canReadMedia,
+        fitness: getTaskFitness(source.model, taskType),
+      })),
+      { tier, struggling, hasTools, requiredTokens }
+    );
+    if (ranked.length === 0) {
+      throw new TierUnavailableError(
+        pool.length === 0
+          ? "No active models are available: every connection is missing, locked or exhausted"
+          : `None of ${pool.length} active models can serve this request (needs ~${requiredTokens} context tokens${hasTools ? " and tool calling" : ""})`
+      );
+    }
+    log.info?.(
+      "COMBO",
+      `Orchestrate dynamic: ${ranked.length}/${pool.length} models qualify for ${tier}`
+    );
+    return ranked.slice(0, 2).map((c) => c.modelStr);
+  };
+  return { pick, bindings };
+}
 
 /**
  * Parse an SSE (`text/event-stream`) response body into a standard chat-completion shape
@@ -1401,8 +1506,23 @@ function parseSseToChatCompletion(sseText: string, fallbackModel: string) {
     }
 
     // Anthropic SSE chunk fallback
-    if (parsed.type === "content_block_delta") {
-      const delta = parsed.delta as { type?: string; text?: string } | undefined;
+    if (parsed.type === "content_block_start") {
+      const block = parsed.content_block as
+        { type?: string; id?: string; name?: string } | undefined;
+      if (block?.type === "tool_use") {
+        toolCallsMap.set(Number(parsed.index ?? 0), {
+          id: block.id,
+          type: "function",
+          function: { name: block.name ?? "", arguments: "" },
+        });
+      }
+    } else if (parsed.type === "content_block_delta") {
+      const delta = parsed.delta as
+        { type?: string; text?: string; partial_json?: string } | undefined;
+      if (delta?.type === "input_json_delta" && typeof delta.partial_json === "string") {
+        const call = toolCallsMap.get(Number(parsed.index ?? 0));
+        if (call) call.function.arguments += delta.partial_json;
+      }
       if (delta?.type === "text_delta" && typeof delta.text === "string") {
         content += delta.text;
       }
@@ -1517,7 +1637,21 @@ export async function tryOrchestrateDispatch(
     healthyTargets.push(target);
   }
 
-  const effectiveTargets = healthyTargets.length > 0 ? healthyTargets : resolvedTargets;
+  let effectiveTargets = healthyTargets.length > 0 ? healthyTargets : resolvedTargets;
+  // Hard filter: never route images or other media to a model that cannot read them.
+  const requirements = deriveRequestCompatibilityRequirements(body);
+  if (hasMediaRequirements(requirements)) {
+    const capable = effectiveTargets.filter(
+      (target) => !isVisionIncompatibleTarget(target, requirements)
+    );
+    if (capable.length > 0) effectiveTargets = capable;
+  }
+  // Tier mode only ever sees targets that are healthy and can read the request.
+  const usableModels = healthyTargets
+    .filter(
+      (t) => !hasMediaRequirements(requirements) || !isVisionIncompatibleTarget(t, requirements)
+    )
+    .map((t) => t.modelStr);
   const preferredModel = effectiveTargets[0]?.modelStr || DEFAULT_ORCHESTRATOR_STRATEGY;
   const fallbackModel = effectiveTargets[1]?.modelStr;
   const modelCandidates = effectiveTargets.map((t) => t.modelStr);
@@ -1525,17 +1659,89 @@ export async function tryOrchestrateDispatch(
   const messages = Array.isArray(body.messages) ? (body.messages as RawChatMessage[]) : [];
   const tools = Array.isArray(body.tools) ? (body.tools as RawToolDefinition[]) : [];
 
-  const tasks = planDag({ messages, tools, preferredModel, fallbackModel, modelCandidates });
+  const comboSettings = combo.config as Record<string, unknown> | null | undefined;
+  const tiers = comboSettings?.orchestratorTiers as RouteTiers | undefined;
+  // Shadow mode logs what tier routing would pick without acting on it.
+  const shadow = comboSettings?.orchestratorShadow === true;
+  // Explicit tiers win over dynamic selection.
+  const dynamic =
+    !tiers && comboSettings?.orchestratorDynamic === true
+      ? await buildDynamicPicker(
+          body,
+          args.apiKeyAllowedConnections,
+          hiddenModelsByProvider,
+          log
+        ).catch((error) => {
+          // Shadow mode must never break a request.
+          if (!shadow) throw error;
+          log.warn("COMBO", `Orchestrate dynamic (shadow) failed: ${String(error)}`);
+          return null;
+        })
+      : null;
+  const routed = Boolean(tiers || dynamic);
+  const planInput = {
+    messages,
+    tools,
+    preferredModel,
+    fallbackModel,
+    modelCandidates,
+    endpointPath: args.clientRawRequest?.endpoint,
+  };
+  const route = (mode: string) =>
+    planDag({
+      ...planInput,
+      tiers,
+      pick: dynamic?.pick,
+      modelCandidates: usableModels,
+      knownModels: resolvedTargets.map((t) => t.modelStr),
+      onRoute: (d) =>
+        log.info?.(
+          "COMBO",
+          `Orchestrate route (${mode}) tier=${d.tier} model=${d.model} reason="${d.reason}"`
+        ),
+    });
+  let tasks: ReturnType<typeof planDag>;
+  try {
+    if (routed && shadow) route("shadow");
+  } catch (error) {
+    if (!(error instanceof TierUnavailableError)) throw error;
+    log.warn("COMBO", `Orchestrate route (shadow): ${error.message}`);
+  }
+  try {
+    tasks = routed && !shadow ? route("live") : planDag(planInput);
+  } catch (error) {
+    if (!(error instanceof TierUnavailableError)) throw error;
+    log.warn("COMBO", `Orchestrate tier routing failed: ${error.message}`);
+    return errorResponse(503, error.message);
+  }
+  // One task is the whole request: forward the conversation and tools untouched.
+  const passthrough = tasks.length === 1 && messages.length > 0;
   const availableTools = extractToolSpecs(tools);
   const contextChunks = extractContextChunks(messages);
   const checkpointStore = new InMemoryCheckpointStore();
   const runId = `orch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
+  const INTENT_DIRECTIVES: Record<string, string> = {
+    reasoning:
+      "Mode: Reasoning. Analyze constraints, evaluate trade-offs, and reason step-by-step before answering.",
+    code: "Mode: Coding. Prioritize correctness, edge cases, and clean, idiomatic code.",
+    general: "Mode: General. Answer directly and concisely without unnecessary preamble.",
+    research: "Mode: Research. Synthesize accurate, well-grounded information.",
+    vision:
+      "Mode: Vision. Inspect visual details carefully and ground your answer in what is shown.",
+  };
+
+  const enableIntentDirectives = process.env.OMNIROUTE_ORCHESTRATOR_INTENT_DIRECTIVES === "true";
+
   const executor: StepExecutor = async ({ task, model, payload, priorOutputs }) => {
-    const stepMessages: Array<{ role: string; content: string }> = [];
+    const stepMessages: Array<{ role: string; content: unknown }> = [];
     const systemParts: string[] = [];
 
-    if (payload.contextSlices.length > 0) {
+    if (enableIntentDirectives && task.intent && INTENT_DIRECTIVES[task.intent]) {
+      systemParts.push(INTENT_DIRECTIVES[task.intent]);
+    }
+
+    if (!passthrough && payload.contextSlices.length > 0) {
       systemParts.push(`Context:\n${payload.contextSlices.join("\n\n")}`);
     }
 
@@ -1551,7 +1757,11 @@ export async function tryOrchestrateDispatch(
     if (systemParts.length > 0) {
       stepMessages.push({ role: "system", content: systemParts.join("\n\n") });
     }
-    stepMessages.push({ role: "user", content: task.prompt });
+    if (passthrough) {
+      stepMessages.push(...(messages as Array<{ role: string; content: unknown }>));
+    } else {
+      stepMessages.push({ role: "user", content: task.prompt });
+    }
 
     const stepBody: Record<string, unknown> = {
       ...body,
@@ -1560,7 +1770,7 @@ export async function tryOrchestrateDispatch(
       stream: false,
     };
 
-    if (payload.tools.length > 0) {
+    if (!passthrough && payload.tools.length > 0) {
       const rawToolsByName = new Map(
         tools
           .map((rt) => [rt.function?.name ?? rt.name, rt] as const)
@@ -1581,7 +1791,12 @@ export async function tryOrchestrateDispatch(
     }
 
     try {
-      const response = await handleSingleModelWithTimeout(stepBody, model);
+      const binding = shadow ? undefined : dynamic?.bindings.get(model);
+      const response = await handleSingleModelWithTimeout(
+        stepBody,
+        model,
+        binding as SingleModelTarget | undefined
+      );
       if (!response.ok) {
         const errBody = await response.json().catch(() => null);
         const errMsg =
@@ -1674,6 +1889,7 @@ export async function tryOrchestrateDispatch(
                 parsedArgs = rawArgs;
               }
               return {
+                id: tc.id,
                 name: tc.function!.name!,
                 arguments: parsedArgs,
               };
@@ -1738,6 +1954,29 @@ export async function tryOrchestrateDispatch(
   const isStream = body.stream === true;
   const modelName = finalOutput.modelUsed || preferredModel;
   const hasToolCalls = Boolean(finalOutput.toolCalls?.length);
+  // OpenAI clients need string arguments and the upstream call ids.
+  const openAiToolCalls = (finalOutput.tool_calls ?? [])
+    .filter((tc) => typeof tc?.function?.name === "string")
+    .map((tc) => ({
+      id: tc.id || `call_${crypto.randomUUID().slice(0, 12)}`,
+      type: "function",
+      function: {
+        name: tc.function!.name,
+        arguments:
+          typeof tc.function!.arguments === "string"
+            ? tc.function!.arguments
+            : JSON.stringify(tc.function!.arguments ?? {}),
+      },
+    }));
+  const upstreamReason = finalOutput.finish_reason;
+  const truncated = upstreamReason === "length" || upstreamReason === "max_tokens";
+  const openAiFinishReason = hasToolCalls
+    ? "tool_calls"
+    : truncated
+      ? "length"
+      : upstreamReason === "content_filter"
+        ? "content_filter"
+        : "stop";
 
   if (isAnthropic) {
     const anthropicMessageId = runId.startsWith("msg_") ? runId : `msg_${runId}`;
@@ -1758,7 +1997,7 @@ export async function tryOrchestrateDispatch(
     if (contentBlocks.length === 0) {
       contentBlocks.push({ type: "text", text: "" });
     }
-    const stopReason = hasToolCalls ? "tool_use" : "end_turn";
+    const stopReason = hasToolCalls ? "tool_use" : truncated ? "max_tokens" : "end_turn";
 
     if (isStream) {
       const sseLines: string[] = [];
@@ -1849,16 +2088,11 @@ export async function tryOrchestrateDispatch(
             content: finalOutput.content,
             ...(hasToolCalls
               ? {
-                  tool_calls: finalOutput.toolCalls!.map((tc, idx) => ({
-                    index: idx,
-                    id: (tc as { id?: string }).id || `call_${crypto.randomUUID().slice(0, 12)}`,
-                    type: "function",
-                    function: { name: tc.name, arguments: JSON.stringify(tc.arguments) },
-                  })),
+                  tool_calls: openAiToolCalls.map((tc, index) => ({ index, ...tc })),
                 }
               : {}),
           },
-          finish_reason: finalOutput.finish_reason || (hasToolCalls ? "tool_calls" : "stop"),
+          finish_reason: openAiFinishReason,
         },
       ],
     };
@@ -1880,10 +2114,9 @@ export async function tryOrchestrateDispatch(
           message: {
             role: "assistant",
             content: finalOutput.content,
-            ...(finalOutput.tool_calls ? { tool_calls: finalOutput.tool_calls } : {}),
+            ...(openAiToolCalls.length > 0 ? { tool_calls: openAiToolCalls } : {}),
           },
-          finish_reason:
-            finalOutput.finish_reason || (finalOutput.tool_calls?.length ? "tool_calls" : "stop"),
+          finish_reason: openAiFinishReason,
         },
       ],
     }),

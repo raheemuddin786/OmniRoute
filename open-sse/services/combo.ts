@@ -1075,6 +1075,7 @@ async function handleComboChatInner({
         handleSingleModelWithTimeout,
         log,
         hiddenModelsByProvider,
+        apiKeyAllowedConnections,
         signal,
         sourceFormat,
         clientRawRequest: (body as { _clientRawRequest?: { endpoint?: string } })._clientRawRequest,
