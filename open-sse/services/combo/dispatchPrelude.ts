@@ -1354,14 +1354,27 @@ export async function tryOrchestrateDispatch(
   );
 
   const nowMs = Date.now();
-  const healthyTargets = resolvedTargets.filter((target) => {
+  const providerConnsCache = new Map<string, Array<Record<string, unknown>>>();
+  const healthyTargets: typeof resolvedTargets = [];
+
+  for (const target of resolvedTargets) {
     const parsed = parseModel(target.modelStr);
-    if (!parsed?.provider || !parsed?.model) return true;
+    if (!parsed?.provider || !parsed?.model) {
+      healthyTargets.push(target);
+      continue;
+    }
 
     const cb = getCircuitBreaker(parsed.provider);
-    if (cb && !cb.canExecute()) return false;
+    if (cb && !cb.canExecute()) continue;
 
-    const conns = getCachedProviderPoolConnections(parsed.provider);
+    let conns = providerConnsCache.get(parsed.provider);
+    if (!conns) {
+      conns = (await getCachedProviderPoolConnections({ provider: parsed.provider })) as Array<
+        Record<string, unknown>
+      >;
+      providerConnsCache.set(parsed.provider, Array.isArray(conns) ? conns : []);
+    }
+
     if (Array.isArray(conns) && conns.length > 0) {
       const hasHealthyConn = conns.some((conn) => {
         if (conn.isActive === false) return false;
@@ -1372,17 +1385,17 @@ export async function tryOrchestrateDispatch(
           return false;
         }
         if (conn.rateLimitedUntil) {
-          const untilMs = new Date(conn.rateLimitedUntil).getTime();
+          const untilMs = new Date(String(conn.rateLimitedUntil)).getTime();
           if (Number.isFinite(untilMs) && untilMs > nowMs) return false;
         }
-        if (isModelLocked(parsed.provider, conn.id, parsed.model)) return false;
+        if (isModelLocked(parsed.provider, String(conn.id ?? ""), parsed.model)) return false;
         return true;
       });
-      if (!hasHealthyConn) return false;
+      if (!hasHealthyConn) continue;
     }
 
-    return true;
-  });
+    healthyTargets.push(target);
+  }
 
   const effectiveTargets = healthyTargets.length > 0 ? healthyTargets : resolvedTargets;
   const preferredModel = effectiveTargets[0]?.modelStr || DEFAULT_ORCHESTRATOR_STRATEGY;
