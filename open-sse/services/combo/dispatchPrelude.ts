@@ -1415,6 +1415,13 @@ async function buildDynamicPicker(
       "COMBO",
       `Orchestrate dynamic: ${ranked.length}/${pool.length} models qualify for ${tier}`
     );
+    // Why the leaders won, so shadow logs can be checked before going live.
+    const top = ranked
+      .slice(0, 5)
+      .map(
+        (c) => `${c.modelStr} cost=${c.costPer1MTokens} fit=${c.fitness} ctx=${c.contextLength}`
+      );
+    log.info?.("COMBO", `Orchestrate dynamic top ${tier}: ${top.join(" | ")}`);
     return ranked.slice(0, 2).map((c) => c.modelStr);
   };
   return { pick, bindings };
