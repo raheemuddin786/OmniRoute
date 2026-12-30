@@ -1331,6 +1331,7 @@ export async function tryOrchestrateDispatch(
     handleSingleModelWithTimeout,
     log,
     hiddenModelsByProvider,
+    sourceFormat,
     signal,
   } = args;
 
@@ -1571,7 +1572,7 @@ export async function tryOrchestrateDispatch(
 
   const endpoint = args.clientRawRequest?.endpoint;
   const isAnthropic =
-    args.sourceFormat === "claude" ||
+    sourceFormat === "claude" ||
     (typeof endpoint === "string" && endpoint.endsWith("/v1/messages"));
   const isStream = body.stream === true;
   const modelName = finalOutput.modelUsed || preferredModel;
