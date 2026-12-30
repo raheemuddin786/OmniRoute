@@ -55,11 +55,19 @@ export const comboRefStepInputSchema = z.object({
   ...comboStepMetaSchema,
 });
 
+export const comboProviderWildcardStepInputSchema = z.object({
+  kind: z.literal("provider-wildcard"),
+  providerId: z.string().trim().min(1).max(100),
+  modelPattern: z.string().trim().min(1).max(300).optional(),
+  ...comboStepMetaSchema,
+});
+
 // A combo entry can be a plain string (legacy), a legacy object, or a structured ComboStep.
 export const comboModelEntry = z.union([
   z.string().trim().min(1).max(300),
   comboModelStepInputSchema,
   comboRefStepInputSchema,
+  comboProviderWildcardStepInputSchema,
 ]);
 
 export const shadowRoutingSchema = z
