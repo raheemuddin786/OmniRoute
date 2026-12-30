@@ -156,6 +156,53 @@ export function extractContextChunks(
   return chunks;
 }
 
+const INTENT_MODEL_PATTERNS: Record<TaskNode["intent"], RegExp[]> = {
+  code: [/\b(codex|coder|code)\b/i, /\b(sonnet|opus|claude)\b/i, /\b(deepseek|qwen)\b/i],
+  reasoning: [/\b(o1|o3|o4|r1|reason|thinking)\b/i, /\b(opus|pro)\b/i],
+  research: [/\b(sonar|perplexity|search)\b/i, /\b(gemini|pro|claude)\b/i],
+  vision: [/\b(vision|vl)\b/i, /\b(gemini|gpt-4o|claude|sonnet|opus)\b/i],
+  general: [],
+};
+
+function selectModelForTask(
+  intent: TaskNode["intent"],
+  requiredTools: string[],
+  modelCandidates: string[] | undefined,
+  defaultPreferred: string,
+  defaultFallback: string | undefined
+): { preferredModel: string; fallbackModel?: string } {
+  if (!modelCandidates || modelCandidates.length <= 1) {
+    return { preferredModel: defaultPreferred, fallbackModel: defaultFallback };
+  }
+
+  const patterns =
+    requiredTools.length > 0 && intent === "general"
+      ? INTENT_MODEL_PATTERNS.code
+      : INTENT_MODEL_PATTERNS[intent];
+
+  if (!patterns || patterns.length === 0) {
+    return { preferredModel: defaultPreferred, fallbackModel: defaultFallback };
+  }
+
+  const scored = modelCandidates.map((candidate, index) => {
+    let score = 0;
+    patterns.forEach((pattern, tierIdx) => {
+      if (pattern.test(candidate)) {
+        score += (patterns.length - tierIdx) * 10;
+      }
+    });
+    return { candidate, score, index };
+  });
+
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  const selected = scored[0].candidate;
+  const nextBest = scored.find((s) => s.candidate !== selected)?.candidate ?? defaultFallback;
+  return {
+    preferredModel: selected,
+    ...(nextBest && nextBest !== selected ? { fallbackModel: nextBest } : {}),
+  };
+}
+
 /**
  * Converts chat `messages[]` + `tools[]` into an ordered `TaskNode[]` DAG.
  */
@@ -196,15 +243,24 @@ export function planDag(input: DagPlannerInput): TaskNode[] {
   return subtasks.map((subtask, index) => {
     const id = `task-${index + 1}`;
     const title = subtask.length > 60 ? `${subtask.slice(0, 57)}...` : subtask;
+    const intent = inferIntent(subtask);
+    const requiredTools = matchRequiredTools(subtask, toolSpecs);
+    const { preferredModel: taskModel, fallbackModel: taskFallback } = selectModelForTask(
+      intent,
+      requiredTools,
+      modelCandidates,
+      preferredModel,
+      fallbackModel
+    );
     return TaskNodeSchema.parse({
       id,
       title,
-      intent: inferIntent(subtask),
+      intent,
       prompt: subtask,
       dependencies: index > 0 ? [`task-${index}`] : [],
-      requiredTools: matchRequiredTools(subtask, toolSpecs),
-      preferredModel,
-      ...(fallbackModel ? { fallbackModel } : {}),
+      requiredTools,
+      preferredModel: taskModel,
+      ...(taskFallback ? { fallbackModel: taskFallback } : {}),
       ...(modelCandidates && modelCandidates.length > 0 ? { modelCandidates } : {}),
     });
   });

@@ -364,3 +364,74 @@ test("tryOrchestrateDispatch extracts content from streaming (text/event-stream)
   assert.equal(body.role, "assistant");
   assert.deepEqual(body.content, [{ type: "text", text: "Hello from SSE!" }]);
 });
+
+test("tryOrchestrateDispatch switches models based on task intent and context", async () => {
+  const combo = {
+    name: "orch-multi",
+    strategy: "orchestrate",
+    models: ["gemini-flash", "deepseek-coder", "o3-mini"],
+  };
+  const selectedModels: string[] = [];
+  const handleSingleModelWithTimeout = async (
+    _stepBody: Record<string, unknown>,
+    model: string
+  ) => {
+    selectedModels.push(model);
+    return Response.json({
+      id: "chatcmpl-mock",
+      model,
+      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }],
+    });
+  };
+  const log = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
+
+  // Coding prompt -> should select deepseek-coder
+  await tryOrchestrateDispatch({
+    sourceFormat: "claude",
+    clientRawRequest: { endpoint: "/api/v1/messages" },
+    body: {
+      model: "orch-multi",
+      messages: [{ role: "user", content: "Write a TypeScript function to sort an array" }],
+      stream: false,
+    },
+    combo,
+    config: {},
+    strategy: "orchestrate",
+    handleSingleModelWithTimeout,
+    log,
+  });
+
+  // Reasoning prompt -> should select o3-mini
+  await tryOrchestrateDispatch({
+    sourceFormat: "claude",
+    clientRawRequest: { endpoint: "/api/v1/messages" },
+    body: {
+      model: "orch-multi",
+      messages: [{ role: "user", content: "Analyze and explain why the algorithm is O(n)" }],
+      stream: false,
+    },
+    combo,
+    config: {},
+    strategy: "orchestrate",
+    handleSingleModelWithTimeout,
+    log,
+  });
+
+  // General prompt -> should select gemini-flash (first candidate)
+  await tryOrchestrateDispatch({
+    sourceFormat: "claude",
+    clientRawRequest: { endpoint: "/api/v1/messages" },
+    body: {
+      model: "orch-multi",
+      messages: [{ role: "user", content: "Hello there" }],
+      stream: false,
+    },
+    combo,
+    config: {},
+    strategy: "orchestrate",
+    handleSingleModelWithTimeout,
+    log,
+  });
+
+  assert.deepEqual(selectedModels, ["deepseek-coder", "o3-mini", "gemini-flash"]);
+});
