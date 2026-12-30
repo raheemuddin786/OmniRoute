@@ -1773,6 +1773,9 @@ export async function tryOrchestrateDispatch(
     if (passthrough) {
       stepMessages.push(...(messages as Array<{ role: string; content: unknown }>));
     } else {
+      // Preserve conversation history alongside the subtask prompt so the
+      // model does not lose the full request scope (avoids hallucination).
+      stepMessages.push(...(messages as Array<{ role: string; content: unknown }>));
       stepMessages.push({ role: "user", content: task.prompt });
     }
 

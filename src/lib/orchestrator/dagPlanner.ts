@@ -238,7 +238,8 @@ function selectModelForTask(
   defaultPreferred: string,
   defaultFallback: string | undefined
 ): { preferredModel: string; fallbackModel?: string } {
-  if (!modelCandidates || modelCandidates.length <= 1) {
+  if (!modelCandidates || modelCandidates.length === 0) {
+    // Even with one candidate, proceed to scoring to get potential fallback
     return { preferredModel: defaultPreferred, fallbackModel: defaultFallback };
   }
 
