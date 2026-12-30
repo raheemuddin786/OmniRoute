@@ -137,11 +137,14 @@ async function executeTaskWithWatchdog(params: {
   } = params;
 
   const payload = selectToolsAndContext(task, availableTools, contextChunks);
-  const rawCandidates =
-    task.modelCandidates && task.modelCandidates.length > 0
-      ? task.modelCandidates
-      : [task.preferredModel, ...(task.fallbackModel ? [task.fallbackModel] : [])];
-  const candidates = rawCandidates.filter((c) => Boolean(c) && !STRATEGY_NAMES.has(c));
+  const ordered = [
+    task.preferredModel,
+    ...(task.fallbackModel ? [task.fallbackModel] : []),
+    ...(task.modelCandidates ?? []),
+  ];
+  const candidates = Array.from(new Set(ordered)).filter(
+    (c) => Boolean(c) && !STRATEGY_NAMES.has(c)
+  );
   let candidateIndex = 0;
   let currentModel = candidates[0] ?? task.preferredModel;
   const maxAttempts = Math.max(task.maxRetries, candidates.length);
