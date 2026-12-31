@@ -1643,8 +1643,16 @@ export async function tryOrchestrateDispatch(
           const untilMs = new Date(String(conn.rateLimitedUntil)).getTime();
           if (Number.isFinite(untilMs) && untilMs > nowMs) return false;
         }
-        if (isModelLocked(parsed.provider, String(conn.id ?? ""), parsed.model)) return false;
-        if (freeQuotaResetAt(String(conn.id ?? ""), parsed.model, nowMs) > 0) return false;
+        if (
+          parsed.provider &&
+          parsed.model &&
+          isModelLocked(parsed.provider, String(conn.id ?? ""), parsed.model)
+        ) {
+          return false;
+        }
+        if (parsed.model && freeQuotaResetAt(String(conn.id ?? ""), parsed.model, nowMs) > 0) {
+          return false;
+        }
         return true;
       });
       if (!hasHealthyConn) continue;
