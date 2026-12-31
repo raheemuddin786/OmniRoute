@@ -310,3 +310,6 @@ docker-compose.yml.bak
 .tsbuildinfo-*
 .agent-inbox/bridge.log
 .agent-inbox/
+
+.agent-state/
+prompt-generator/hook.log
