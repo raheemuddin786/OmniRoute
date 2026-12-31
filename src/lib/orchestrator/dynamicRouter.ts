@@ -1,6 +1,7 @@
 /**
  * Dynamic model selection: keep the models that can do the request, keep those strong
- * enough for the task, then take the cheapest. No manually configured model list.
+ * enough for the task, then rank by fitness (accuracy-first) with cost as tie-breaker.
+ * No manually configured model list.
  */
 export interface DynamicCandidate {
   modelStr: string;
@@ -45,12 +46,11 @@ export function rankCandidates(
   const best = eligible.reduce((max, c) => Math.max(max, c.fitness), 0);
   return eligible
     .filter((c) => c.fitness >= best * QUALITY_BAR[needs.tier])
-    .sort((a, b) =>
-      needs.struggling
-        ? b.fitness - a.fitness || a.costPer1MTokens - b.costPer1MTokens
-        : a.costPer1MTokens - b.costPer1MTokens ||
-          b.fitness - a.fitness ||
-          a.modelStr.localeCompare(b.modelStr)
+    .sort(
+      (a, b) =>
+        b.fitness - a.fitness ||
+        a.costPer1MTokens - b.costPer1MTokens ||
+        a.modelStr.localeCompare(b.modelStr)
     );
 }
 
