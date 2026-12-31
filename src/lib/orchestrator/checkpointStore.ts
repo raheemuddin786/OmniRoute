@@ -33,6 +33,7 @@ export class InMemoryCheckpointStore implements CheckpointStore {
 
 export class FileCheckpointStore implements CheckpointStore {
   private readonly baseDir: string;
+  private readonly locks = new Map<string, Promise<void>>();
 
   constructor(baseDir: string) {
     this.baseDir = baseDir;
@@ -58,9 +59,24 @@ export class FileCheckpointStore implements CheckpointStore {
   }
 
   async set(record: CheckpointRecord): Promise<void> {
-    await fs.mkdir(this.baseDir, { recursive: true });
-    const all = await this.getAll(record.runId);
-    all[record.taskId] = record;
-    await fs.writeFile(this.runFile(record.runId), JSON.stringify(all, null, 2), "utf8");
+    const prev = this.locks.get(record.runId) ?? Promise.resolve();
+    const next = prev.then(async () => {
+      await fs.mkdir(this.baseDir, { recursive: true });
+      const all = await this.getAll(record.runId);
+      all[record.taskId] = record;
+      const targetPath = this.runFile(record.runId);
+      const tempPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+      await fs.writeFile(tempPath, JSON.stringify(all, null, 2), "utf8");
+      await fs.rename(tempPath, targetPath);
+    });
+    const settled = next.catch(() => {});
+    this.locks.set(record.runId, settled);
+    try {
+      await next;
+    } finally {
+      if (this.locks.get(record.runId) === settled) {
+        this.locks.delete(record.runId);
+      }
+    }
   }
 }

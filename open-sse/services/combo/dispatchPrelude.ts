@@ -15,6 +15,12 @@
 import { PARKED_WITH_QUOTA_EXCEPT_DEACTIVATED as TERMINAL_PIN_STATUSES } from "../../utils/parkedStatus.ts";
 import { DEFAULT_ORCHESTRATOR_STRATEGY } from "../../config/constants.ts";
 import { cloneForQuality } from "./preContentTransportFailure.ts";
+import {
+  formatAnthropicMessage,
+  formatAnthropicSSE,
+  formatOpenAIChatCompletion,
+  formatOpenAIChatCompletionChunk,
+} from "./orchestratorFormatters.ts";
 import { getCachedProviderPoolConnections } from "../providerConnectionPool.ts";
 import { isModelLocked } from "../accountFallback.ts";
 import { freeQuotaResetAt, isModelCircuitOpen } from "../modelCircuitBreaker.ts";
@@ -1970,172 +1976,13 @@ export async function tryOrchestrateDispatch(
   const isStream = body.stream === true;
   const modelName = finalOutput.modelUsed || preferredModel;
   const hasToolCalls = Boolean(finalOutput.toolCalls?.length);
-  // OpenAI clients need string arguments and the upstream call ids.
-  const openAiToolCalls = (finalOutput.tool_calls ?? [])
-    .filter((tc) => typeof tc?.function?.name === "string")
-    .map((tc) => ({
-      id: tc.id || `call_${crypto.randomUUID().slice(0, 12)}`,
-      type: "function",
-      function: {
-        name: tc.function!.name,
-        arguments:
-          typeof tc.function!.arguments === "string"
-            ? tc.function!.arguments
-            : JSON.stringify(tc.function!.arguments ?? {}),
-      },
-    }));
-  const upstreamReason = finalOutput.finish_reason;
-  const truncated = upstreamReason === "length" || upstreamReason === "max_tokens";
-  const openAiFinishReason = hasToolCalls
-    ? "tool_calls"
-    : truncated
-      ? "length"
-      : upstreamReason === "content_filter"
-        ? "content_filter"
-        : "stop";
+  const formatParams = { finalOutput, modelName, runId, hasToolCalls };
 
   if (isAnthropic) {
-    const anthropicMessageId = runId.startsWith("msg_") ? runId : `msg_${runId}`;
-    const contentBlocks: Array<Record<string, unknown>> = [];
-    if (finalOutput.content) {
-      contentBlocks.push({ type: "text", text: finalOutput.content });
-    }
-    if (finalOutput.toolCalls?.length) {
-      for (const tc of finalOutput.toolCalls) {
-        contentBlocks.push({
-          type: "tool_use",
-          id: (tc as { id?: string }).id || `toolu_${crypto.randomUUID().slice(0, 12)}`,
-          name: tc.name,
-          input: tc.arguments,
-        });
-      }
-    }
-    if (contentBlocks.length === 0) {
-      contentBlocks.push({ type: "text", text: "" });
-    }
-    const stopReason = hasToolCalls ? "tool_use" : truncated ? "max_tokens" : "end_turn";
-
-    if (isStream) {
-      const sseLines: string[] = [];
-      const pushEvent = (event: string, data: Record<string, unknown>) => {
-        sseLines.push(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-      };
-      pushEvent("message_start", {
-        type: "message_start",
-        message: {
-          id: anthropicMessageId,
-          type: "message",
-          role: "assistant",
-          model: modelName,
-          content: [],
-          stop_reason: null,
-          stop_sequence: null,
-          usage: { input_tokens: 0, output_tokens: 0 },
-        },
-      });
-      contentBlocks.forEach((block, index) => {
-        if (block.type === "text") {
-          pushEvent("content_block_start", {
-            type: "content_block_start",
-            index,
-            content_block: { type: "text", text: "" },
-          });
-          if (typeof block.text === "string" && block.text.length > 0) {
-            pushEvent("content_block_delta", {
-              type: "content_block_delta",
-              index,
-              delta: { type: "text_delta", text: block.text },
-            });
-          }
-          pushEvent("content_block_stop", { type: "content_block_stop", index });
-        } else {
-          pushEvent("content_block_start", {
-            type: "content_block_start",
-            index,
-            content_block: { type: "tool_use", id: block.id, name: block.name, input: {} },
-          });
-          pushEvent("content_block_delta", {
-            type: "content_block_delta",
-            index,
-            delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input ?? {}) },
-          });
-          pushEvent("content_block_stop", { type: "content_block_stop", index });
-        }
-      });
-      pushEvent("message_delta", {
-        type: "message_delta",
-        delta: { stop_reason: stopReason, stop_sequence: null },
-        usage: { output_tokens: 0 },
-      });
-      pushEvent("message_stop", { type: "message_stop" });
-
-      return new Response(sseLines.join(""), {
-        status: 200,
-        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
-      });
-    }
-
-    return new Response(
-      JSON.stringify({
-        id: anthropicMessageId,
-        type: "message",
-        role: "assistant",
-        model: modelName,
-        content: contentBlocks,
-        stop_reason: stopReason,
-        stop_sequence: null,
-        usage: { input_tokens: 0, output_tokens: 0 },
-      }),
-      { status: 200, headers: { "Content-Type": "application/json" } }
-    );
+    return isStream ? formatAnthropicSSE(formatParams) : formatAnthropicMessage(formatParams);
   }
 
-  if (isStream) {
-    const chunk = {
-      id: runId,
-      object: "chat.completion.chunk",
-      created: Math.floor(Date.now() / 1000),
-      model: modelName,
-      choices: [
-        {
-          index: 0,
-          delta: {
-            role: "assistant",
-            content: finalOutput.content,
-            ...(hasToolCalls
-              ? {
-                  tool_calls: openAiToolCalls.map((tc, index) => ({ index, ...tc })),
-                }
-              : {}),
-          },
-          finish_reason: openAiFinishReason,
-        },
-      ],
-    };
-    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
-      status: 200,
-      headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
-    });
-  }
-
-  return new Response(
-    JSON.stringify({
-      id: runId,
-      object: "chat.completion",
-      created: Math.floor(Date.now() / 1000),
-      model: modelName,
-      choices: [
-        {
-          index: 0,
-          message: {
-            role: "assistant",
-            content: finalOutput.content,
-            ...(openAiToolCalls.length > 0 ? { tool_calls: openAiToolCalls } : {}),
-          },
-          finish_reason: openAiFinishReason,
-        },
-      ],
-    }),
-    { status: 200, headers: { "Content-Type": "application/json" } }
-  );
+  return isStream
+    ? formatOpenAIChatCompletionChunk(formatParams)
+    : formatOpenAIChatCompletion(formatParams);
 }

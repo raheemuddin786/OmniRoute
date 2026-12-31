@@ -50,7 +50,7 @@ The Orchestrator layer (`orchestrate` strategy) was built to close the gap betwe
 
 ## 4. Current Status & Pending Items
 
-- **Verified:** `npx tsc -p tsconfig.mitm.json` (0 errors) and **14/14** orchestrator unit/integration tests pass.
+- **Verified:** `npx tsc -p tsconfig.mitm.json` (0 errors) and **18/18** orchestrator unit/integration tests pass.
 - **Pending:**
   1. **Rebuild & Restart:** The latest `clientRawRequest` / Anthropic SSE fix must be built and restarted in the running OmniRoute service.
   2. **Pre-existing Lint/Typecheck:** `src/sse/handlers/chat.ts` has 8 pre-existing `@typescript-eslint/no-unused-vars` errors unrelated to orchestration.
