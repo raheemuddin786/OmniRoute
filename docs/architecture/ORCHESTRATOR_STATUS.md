@@ -1,3 +1,7 @@
+---
+title: "Orchestrator Feature: Architecture, Status and RCA Log"
+---
+
 # OmniRoute Orchestrator Feature — Architecture, Status & RCA Log
 
 ## 1. Goals
