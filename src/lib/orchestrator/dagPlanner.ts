@@ -504,7 +504,7 @@ export function planDag(input: DagPlannerInput): TaskNode[] {
             ),
           }
         : tiers
-          ? { modelCandidates: taskFallback ? [taskModel, taskFallback] : [taskModel] }
+          ? { modelCandidates: [taskModel] }
           : modelCandidates && modelCandidates.length > 0
             ? { modelCandidates }
             : {}),

@@ -1429,7 +1429,21 @@ async function buildDynamicPicker(
         (c) => `${c.modelStr} cost=${c.costPer1MTokens} fit=${c.fitness} ctx=${c.contextLength}`
       );
     log.info?.("COMBO", `Orchestrate dynamic top ${tier}: ${top.join(" | ")}`);
-    return ranked.slice(0, 2).map((c) => c.modelStr);
+    // Return top 10 + 1 per distinct provider (capped at 3 total for the step executor).
+    // The dagPlanner expects this shape for modelCandidates; the step executor
+    // (executeTaskWithWatchdog) will cap attempts at 3 models per task.
+    const primary = ranked.slice(0, 10);
+    const seenProviders = new Set<string>();
+    const diverse: string[] = [];
+    for (const c of ranked) {
+      const p = c.modelStr.includes("/") ? c.modelStr.split("/")[0] : c.modelStr;
+      if (!seenProviders.has(p)) {
+        seenProviders.add(p);
+        diverse.push(c.modelStr);
+      }
+    }
+    const combined = Array.from(new Set([...primary, ...diverse]));
+    return combined.slice(0, 3);
   };
   return { pick, bindings };
 }
@@ -1760,7 +1774,7 @@ export async function tryOrchestrateDispatch(
 
   const enableIntentDirectives = process.env.OMNIROUTE_ORCHESTRATOR_INTENT_DIRECTIVES === "true";
 
-  const executor: StepExecutor = async ({ task, model, payload, priorOutputs }) => {
+  const executor: StepExecutor = async ({ task, model, payload, priorOutputs, signal }) => {
     const stepMessages: Array<{ role: string; content: unknown }> = [];
     const systemParts: string[] = [];
 
@@ -1822,10 +1836,13 @@ export async function tryOrchestrateDispatch(
 
     try {
       const binding = shadow ? undefined : dynamic?.bindings.get(model);
+      const targetWithSignal = binding
+        ? { ...binding, modelAbortSignal: signal }
+        : { modelAbortSignal: signal };
       const response = await handleSingleModelWithTimeout(
         stepBody,
         model,
-        binding as SingleModelTarget | undefined
+        targetWithSignal as SingleModelTarget
       );
       if (!response.ok) {
         const errBody = await response.json().catch(() => null);

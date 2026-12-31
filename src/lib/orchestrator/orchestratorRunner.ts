@@ -142,23 +142,29 @@ async function executeTaskWithWatchdog(params: {
     ...(task.fallbackModel ? [task.fallbackModel] : []),
     ...(task.modelCandidates ?? []),
   ];
-  const candidates = Array.from(new Set(ordered)).filter(
-    (c) => Boolean(c) && !STRATEGY_NAMES.has(c)
-  );
+  // Filter out strategy names, but always keep at least the preferredModel as a fallback.
+  const filtered = Array.from(new Set(ordered)).filter((c) => Boolean(c) && !STRATEGY_NAMES.has(c));
+  const candidates = filtered.length > 0 ? filtered : [task.preferredModel].filter(Boolean);
   let candidateIndex = 0;
-  let currentModel = candidates[0] ?? task.preferredModel;
-  const maxAttempts = Math.max(task.maxRetries, candidates.length);
+  let currentModel = candidates[0];
+  // Max total attempts: try each candidate once (candidates.length), plus maxRetries
+  // for same-model retries on non-escalating errors. Cap at candidates.length + maxRetries.
+  const maxAttempts = candidates.length + task.maxRetries;
   let attempt = 0;
   let lastOutput: StepResponse | undefined;
+  // Per-attempt timeout: divide total task timeout by number of candidates (capped at 3),
+  // leaving room for multiple attempts within the 30s budget.
+  const maxCandidates = Math.min(3, Math.max(1, candidates.length));
+  const perAttemptTimeoutMs = Math.max(5000, Math.floor(task.timeoutMs / maxCandidates));
 
-  while (attempt <= maxAttempts) {
+  while (attempt < maxAttempts && candidateIndex < candidates.length) {
     if (parentSignal?.aborted) {
       break;
     }
     const controller = new AbortController();
     const onParentAbort = () => controller.abort();
     parentSignal?.addEventListener("abort", onParentAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(), task.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), perAttemptTimeoutMs);
 
     let response: StepResponse;
     try {
@@ -184,7 +190,7 @@ async function executeTaskWithWatchdog(params: {
     }
 
     const hasNextCandidate = candidateIndex + 1 < candidates.length;
-    const decision = inspectAndAdapt(response, attempt, maxAttempts, hasNextCandidate, {
+    const decision = inspectAndAdapt(response, attempt, task.maxRetries, hasNextCandidate, {
       requiresToolCall: task.requiredTools.length > 0,
     });
     if (decision.action === "advance") {

@@ -723,3 +723,277 @@ test("FileCheckpointStore handles concurrent writes atomically without lost upda
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("orchestrator fails over on 503 then succeeds on next model", async () => {
+  const { runTaskDag } = await import("../../src/lib/orchestrator/orchestratorRunner.ts");
+  const { InMemoryCheckpointStore } = await import("../../src/lib/orchestrator/checkpointStore.ts");
+
+  const tried: string[] = [];
+  const res = await runTaskDag({
+    runId: "run-503-failover",
+    tasks: [
+      {
+        id: "t1",
+        title: "Basic task",
+        intent: "general",
+        prompt: "Hello",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 2,
+        preferredModel: "model-a",
+        fallbackModel: "model-b",
+        modelCandidates: ["model-a", "model-b", "model-c"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried.push(model);
+      if (model === "model-a") {
+        return {
+          ok: false,
+          content: "",
+          error: "Service unavailable",
+          errorStatus: 503,
+          modelUsed: model,
+        };
+      }
+      return { ok: true, content: "ok", modelUsed: model };
+    },
+  });
+
+  assert.equal(res.status, "completed");
+  assert.deepEqual(tried, ["model-a", "model-b"]);
+  assert.equal(res.checkpoints["t1"]?.status, "done");
+  assert.equal(res.checkpoints["t1"]?.modelUsed, "model-b");
+});
+
+test("orchestrator fails over on hung call then succeeds on next model", async () => {
+  const { runTaskDag } = await import("../../src/lib/orchestrator/orchestratorRunner.ts");
+  const { InMemoryCheckpointStore } = await import("../../src/lib/orchestrator/checkpointStore.ts");
+
+  const tried: string[] = [];
+  let firstCall = true;
+  const res = await runTaskDag({
+    runId: "run-hung-failover",
+    tasks: [
+      {
+        id: "t1",
+        title: "Basic task",
+        intent: "general",
+        prompt: "Hello",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 2,
+        preferredModel: "model-a",
+        fallbackModel: "model-b",
+        modelCandidates: ["model-a", "model-b", "model-c"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model, signal }) => {
+      tried.push(model);
+      if (model === "model-a" && firstCall) {
+        firstCall = false;
+        // Simulate hang until watchdog aborts
+        await new Promise((_, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+        return { ok: true, content: "unreachable", modelUsed: model };
+      }
+      return { ok: true, content: "ok", modelUsed: model };
+    },
+  });
+
+  assert.equal(res.status, "completed");
+  assert.deepEqual(tried, ["model-a", "model-b"]);
+  assert.equal(res.checkpoints["t1"]?.status, "done");
+  assert.equal(res.checkpoints["t1"]?.modelUsed, "model-b");
+});
+
+test("orchestrator does not fan out on 400 request error", async () => {
+  const { runTaskDag } = await import("../../src/lib/orchestrator/orchestratorRunner.ts");
+  const { InMemoryCheckpointStore } = await import("../../src/lib/orchestrator/checkpointStore.ts");
+
+  const tried: string[] = [];
+  const res = await runTaskDag({
+    runId: "run-400-no-fanout",
+    tasks: [
+      {
+        id: "t1",
+        title: "Basic task",
+        intent: "general",
+        prompt: "Hello",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 2,
+        preferredModel: "model-a",
+        fallbackModel: "model-b",
+        modelCandidates: ["model-a", "model-b", "model-c"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried.push(model);
+      if (model === "model-a") {
+        return {
+          ok: false,
+          content: "",
+          error: "Bad request",
+          errorStatus: 400,
+          modelUsed: model,
+        };
+      }
+      return { ok: true, content: "ok", modelUsed: model };
+    },
+  });
+
+  assert.equal(res.status, "partial");
+  assert.deepEqual(tried, ["model-a"]);
+  assert.equal(res.checkpoints["t1"]?.status, "failed");
+  assert.equal(res.checkpoints["t1"]?.modelUsed, "model-a");
+});
+
+test("orchestrator does not fan out on 401 auth error", async () => {
+  const { runTaskDag } = await import("../../src/lib/orchestrator/orchestratorRunner.ts");
+  const { InMemoryCheckpointStore } = await import("../../src/lib/orchestrator/checkpointStore.ts");
+
+  const tried: string[] = [];
+  const res = await runTaskDag({
+    runId: "run-401-no-fanout",
+    tasks: [
+      {
+        id: "t1",
+        title: "Basic task",
+        intent: "general",
+        prompt: "Hello",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 2,
+        preferredModel: "model-a",
+        fallbackModel: "model-b",
+        modelCandidates: ["model-a", "model-b", "model-c"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried.push(model);
+      if (model === "model-a") {
+        return {
+          ok: false,
+          content: "",
+          error: "Unauthorized",
+          errorStatus: 401,
+          modelUsed: model,
+        };
+      }
+      return { ok: true, content: "ok", modelUsed: model };
+    },
+  });
+
+  assert.equal(res.status, "partial");
+  assert.deepEqual(tried, ["model-a"]);
+  assert.equal(res.checkpoints["t1"]?.status, "failed");
+  assert.equal(res.checkpoints["t1"]?.modelUsed, "model-a");
+});
+
+test("orchestrator returns real upstream status when all candidates fail", async () => {
+  const { runTaskDag } = await import("../../src/lib/orchestrator/orchestratorRunner.ts");
+  const { InMemoryCheckpointStore } = await import("../../src/lib/orchestrator/checkpointStore.ts");
+
+  const tried: string[] = [];
+  const res = await runTaskDag({
+    runId: "run-all-fail",
+    tasks: [
+      {
+        id: "t1",
+        title: "Basic task",
+        intent: "general",
+        prompt: "Hello",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 2,
+        preferredModel: "model-a",
+        fallbackModel: "model-b",
+        modelCandidates: ["model-a", "model-b", "model-c"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried.push(model);
+      return {
+        ok: false,
+        content: "",
+        error: `${model} failed`,
+        errorStatus: 503,
+        modelUsed: model,
+      };
+    },
+  });
+
+  assert.equal(res.status, "partial");
+  assert.deepEqual(tried, ["model-a", "model-b", "model-c"]);
+  assert.equal(res.checkpoints["t1"]?.status, "failed");
+  assert.equal(res.checkpoints["t1"]?.output?.errorStatus, 503);
+  assert.equal(res.checkpoints["t1"]?.output?.error?.includes("model-c failed"), true);
+});
+
+test("tier mode tries only the selected model (no fallback)", async () => {
+  const { planDag } = await import("../../src/lib/orchestrator/dagPlanner.ts");
+  const { runTaskDag } = await import("../../src/lib/orchestrator/orchestratorRunner.ts");
+  const { InMemoryCheckpointStore } = await import("../../src/lib/orchestrator/checkpointStore.ts");
+
+  const tiers = { basic: "tier-model-a", coding: "tier-model-b", reasoning: "tier-model-c" };
+  const tasks = planDag({
+    messages: [{ role: "user", content: "short plain request" }],
+    tiers,
+    modelCandidates: ["tier-model-a", "tier-model-b", "tier-model-c"],
+    knownModels: ["tier-model-a", "tier-model-b", "tier-model-c"],
+  });
+
+  // Tier mode should only have the selected model in modelCandidates
+  assert.deepEqual(tasks[0].modelCandidates, ["tier-model-a"]);
+  const taskId = tasks[0].id; // "task-1"
+
+  const tried: string[] = [];
+  const res = await runTaskDag({
+    runId: "run-tier-mode",
+    tasks,
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried.push(model);
+      if (model === "tier-model-a") {
+        return {
+          ok: false,
+          content: "",
+          error: "Service unavailable",
+          errorStatus: 503,
+          modelUsed: model,
+        };
+      }
+      return { ok: true, content: "ok", modelUsed: model };
+    },
+  });
+
+  // Should only try the tier model once (abort on 503 with no fallback)
+  assert.deepEqual(tried, ["tier-model-a"]);
+  assert.equal(res.status, "partial");
+  assert.equal(res.checkpoints[taskId]?.status, "failed");
+  assert.equal(res.checkpoints[taskId]?.modelUsed, "tier-model-a");
+});

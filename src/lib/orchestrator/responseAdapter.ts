@@ -39,14 +39,21 @@ export function inspectAndAdapt(
     return { action: "advance", reason: "valid_response" };
   }
 
+  // Request-level errors (400/401) are not fixed by trying another model — abort fast.
+  if (!response.ok && (response.errorStatus === 400 || response.errorStatus === 401)) {
+    return { action: "abort", reason: `request_error_${response.errorStatus}` };
+  }
+
+  // 5xx, 429, circuit breaker: escalate if another candidate exists, else abort (no same-model retry).
   if (
     !response.ok &&
-    hasFallbackModel &&
     (response.errorStatus === 503 ||
       response.errorStatus === 429 ||
       /circuit breaker/i.test(response.error ?? ""))
   ) {
-    return { action: "escalate_model", reason: response.error ?? "provider_unavailable" };
+    return hasFallbackModel
+      ? { action: "escalate_model", reason: response.error ?? "provider_unavailable" }
+      : { action: "abort", reason: response.error ?? "provider_unavailable_no_fallback" };
   }
 
   if (attempt >= maxRetries) {
@@ -56,8 +63,10 @@ export function inspectAndAdapt(
   }
 
   if (response.truncated || !response.ok) {
-    if (response.error === "watchdog_timeout" && hasFallbackModel) {
-      return { action: "escalate_model", reason: "watchdog_timeout" };
+    if (response.error === "watchdog_timeout") {
+      return hasFallbackModel
+        ? { action: "escalate_model", reason: "watchdog_timeout" }
+        : { action: "abort", reason: "watchdog_timeout" };
     }
     return hasFallbackModel && attempt >= 1
       ? {
