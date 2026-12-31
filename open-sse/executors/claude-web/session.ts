@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "crypto";
-import { getDbInstance } from "../../../src/lib/db/core.ts";
+import { getDbInstance, openSqliteDatabase, isCloud, DATA_DIR } from "../../../src/lib/db/core.ts";
 import { z } from "zod";
+import path from "path";
 
 import type { ProviderCredentials } from "../base.ts";
 import {
@@ -269,9 +270,30 @@ function makeCacheKey(accountScope: string, messages: ReadonlyArray<NormalizedMe
 }
 
 let _claudeWebSessionsTableReady = false;
+let _claudeWebSessionsDb: ReturnType<typeof openSqliteDatabase> | null = null;
 
 function getClaudeWebSessionsDb() {
   try {
+    // In cloud mode, use a persistent file-based database in /tmp to survive warm restarts.
+    // The main database uses :memory: in cloud mode which loses session state between invocations.
+    if (isCloud) {
+      if (!_claudeWebSessionsDb) {
+        const dbPath = path.join(DATA_DIR, "claude-web-sessions.sqlite");
+        _claudeWebSessionsDb = openSqliteDatabase(dbPath);
+        _claudeWebSessionsDb.exec(`
+          CREATE TABLE IF NOT EXISTS claude_web_sessions (
+            cache_key TEXT PRIMARY KEY,
+            account_scope TEXT NOT NULL,
+            conversation_id TEXT NOT NULL,
+            parent_message_uuid TEXT NOT NULL,
+            tools_hash TEXT,
+            expires_at INTEGER NOT NULL
+          )
+        `);
+      }
+      return _claudeWebSessionsDb;
+    }
+    // Non-cloud mode: use the main database singleton
     const db = getDbInstance();
     if (!_claudeWebSessionsTableReady) {
       db.exec(`
@@ -405,12 +427,21 @@ function resolveMaxRecoveryMessages(): number {
   return parsePositiveIntEnv(process.env.OMNIROUTE_CLAUDE_WEB_MAX_RECOVERY_MESSAGES, 12, 1);
 }
 
+function resolveMaxRecoveryMessageChars(): number {
+  return parsePositiveIntEnv(
+    process.env.OMNIROUTE_CLAUDE_WEB_MAX_RECOVERY_MESSAGE_CHARS,
+    8000,
+    500
+  );
+}
+
 function resolveMaxThreadMessagesBeforeRotate(): number {
   return parsePositiveIntEnv(process.env.OMNIROUTE_CLAUDE_WEB_MAX_THREAD_MESSAGES, 20, 2);
 }
 
 function buildRecoveryPrompt(messages: ReadonlyArray<NormalizedMessage>): string {
   const maxMessages = resolveMaxRecoveryMessages();
+  const maxMessageChars = resolveMaxRecoveryMessageChars();
   let recentMessages: ReadonlyArray<NormalizedMessage>;
   if (messages.length > maxMessages) {
     const selectedIndices = new Set<number>();
@@ -440,7 +471,13 @@ function buildRecoveryPrompt(messages: ReadonlyArray<NormalizedMessage>): string
       index < recentMessages.length - 1
         ? content.replace(/\[image attached(?:: [^\]]+)?\]/g, "[earlier image, not available]")
         : content;
-    return `<message role="${escapeXml(role)}">\n${escapeXml(normalizedContent)}\n</message>`;
+    // Truncate individual message content to prevent oversized prompts
+    const truncatedContent =
+      normalizedContent.length > maxMessageChars
+        ? normalizedContent.slice(0, maxMessageChars) +
+          `... [truncated ${normalizedContent.length - maxMessageChars} chars]`
+        : normalizedContent;
+    return `<message role="${escapeXml(role)}">\n${escapeXml(truncatedContent)}\n</message>`;
   });
   return `${RECOVERY_PROMPT_HEADER}\n\n${blocks.join("\n\n")}`;
 }

@@ -71,6 +71,7 @@ import {
 // Re-exported so existing call sites that pull these helpers off the core module keep working.
 export { toSnakeCase, toCamelCase, objToSnake, rowToCamel, cleanNulls } from "./caseMapping";
 export { isNativeSqliteLoadError, isSqliteDriverUnavailableError };
+export { openSqliteDatabase };
 import {
   ensureProviderConnectionsColumns,
   dropPrefixDuplicateIndexes,
