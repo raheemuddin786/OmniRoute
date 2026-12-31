@@ -15,10 +15,17 @@ export interface OrchestratorOpenAIToolCall {
   };
 }
 
+export interface OrchestratorThinkingBlock {
+  type: "thinking";
+  thinking: string;
+  signature?: string;
+}
+
 export interface OrchestratorFinalOutput {
   content?: string;
   modelUsed?: string;
   finish_reason?: string;
+  thinkingBlocks?: OrchestratorThinkingBlock[];
   toolCalls?: OrchestratorToolCall[];
   tool_calls?: OrchestratorOpenAIToolCall[];
 }
@@ -51,6 +58,15 @@ function buildAnthropicContentBlocks(
   finalOutput: OrchestratorFinalOutput
 ): Array<Record<string, unknown>> {
   const contentBlocks: Array<Record<string, unknown>> = [];
+  if (finalOutput.thinkingBlocks?.length) {
+    for (const tb of finalOutput.thinkingBlocks) {
+      contentBlocks.push({
+        type: "thinking",
+        thinking: tb.thinking,
+        ...(typeof tb.signature === "string" ? { signature: tb.signature } : {}),
+      });
+    }
+  }
   if (finalOutput.content) {
     contentBlocks.push({ type: "text", text: finalOutput.content });
   }
@@ -142,7 +158,28 @@ export function formatAnthropicSSE(params: OrchestratorFormatParams): Response {
   });
 
   contentBlocks.forEach((block, index) => {
-    if (block.type === "text") {
+    if (block.type === "thinking") {
+      pushEvent("content_block_start", {
+        type: "content_block_start",
+        index,
+        content_block: { type: "thinking", thinking: "" },
+      });
+      if (typeof block.thinking === "string" && block.thinking.length > 0) {
+        pushEvent("content_block_delta", {
+          type: "content_block_delta",
+          index,
+          delta: { type: "thinking_delta", thinking: block.thinking },
+        });
+      }
+      if (typeof block.signature === "string" && block.signature.length > 0) {
+        pushEvent("content_block_delta", {
+          type: "content_block_delta",
+          index,
+          delta: { type: "signature_delta", signature: block.signature },
+        });
+      }
+      pushEvent("content_block_stop", { type: "content_block_stop", index });
+    } else if (block.type === "text") {
       pushEvent("content_block_start", {
         type: "content_block_start",
         index,

@@ -1901,6 +1901,8 @@ export async function tryOrchestrateDispatch(
       let content = typeof message?.content === "string" ? message.content : "";
       let rawToolCalls = message?.tool_calls;
       let finishReason = choice?.finish_reason;
+      let thinkingBlocks:
+        Array<{ type: "thinking"; thinking: string; signature?: string }> | undefined;
 
       // Handle Anthropic-format JSON responses (e.g. when handleSingleModel translates to sourceFormat="claude")
       const anthropicData = data as unknown as {
@@ -1908,12 +1910,21 @@ export async function tryOrchestrateDispatch(
         content?: Array<{
           type?: string;
           text?: string;
+          thinking?: string;
+          signature?: string;
           id?: string;
           name?: string;
           input?: Record<string, unknown>;
         }>;
       };
       if (!choice && Array.isArray(anthropicData?.content)) {
+        thinkingBlocks = anthropicData.content
+          .filter((b) => b?.type === "thinking" && typeof b.thinking === "string")
+          .map((b) => ({
+            type: "thinking" as const,
+            thinking: b.thinking!,
+            ...(typeof b.signature === "string" ? { signature: b.signature } : {}),
+          }));
         content = anthropicData.content
           .filter((b) => b?.type === "text" && typeof b.text === "string")
           .map((b) => b.text!)
@@ -1961,6 +1972,7 @@ export async function tryOrchestrateDispatch(
       return {
         ok: true,
         content: typeof content === "string" ? content : "",
+        ...(thinkingBlocks && thinkingBlocks.length > 0 ? { thinkingBlocks } : {}),
         ...(toolCalls && toolCalls.length > 0 ? { toolCalls } : {}),
         ...(rawToolCalls && rawToolCalls.length > 0 ? { tool_calls: rawToolCalls } : {}),
         ...(finishReason ? { finish_reason: finishReason } : {}),
@@ -2000,11 +2012,13 @@ export async function tryOrchestrateDispatch(
               .map((o) => o.content)
               .filter((c): c is string => typeof c === "string" && c.length > 0)
               .join("\n\n");
+            const mergedThinkingBlocks = successfulOutputs.flatMap((o) => o.thinkingBlocks ?? []);
             const mergedToolCalls = successfulOutputs.flatMap((o) => o.toolCalls ?? []);
             const mergedOpenAIToolCalls = successfulOutputs.flatMap((o) => o.tool_calls ?? []);
             return {
               ...lastOutput,
               content: mergedContent,
+              ...(mergedThinkingBlocks.length > 0 ? { thinkingBlocks: mergedThinkingBlocks } : {}),
               ...(mergedToolCalls.length > 0 ? { toolCalls: mergedToolCalls } : {}),
               ...(mergedOpenAIToolCalls.length > 0 ? { tool_calls: mergedOpenAIToolCalls } : {}),
             };
