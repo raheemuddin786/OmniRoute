@@ -349,7 +349,7 @@ export function findStruggle(messages: RawChatMessage[]): string | null {
 }
 
 /** Cheap rules. Anything doubtful goes to a stronger tier, never to basic. */
-function chooseTier(
+export function chooseTier(
   intent: TaskNode["intent"],
   prompt: string,
   hasTools: boolean,
@@ -358,16 +358,16 @@ function chooseTier(
   struggle: string | null
 ): { tier: RouteTier; reason: string } {
   if (struggle) return { tier: "reasoning", reason: `escalated: ${struggle}` };
-  if (intent === "code" || /\b(fix|bug|error|failing|crash)\b/i.test(prompt)) {
-    return { tier: "coding", reason: "coding request" };
+  if (hasImages || prompt.length > 400 || contextLength > 12000) {
+    return { tier: "reasoning", reason: "images or large input" };
   }
   if (intent === "reasoning" || intent === "research") {
     return { tier: "reasoning", reason: `${intent} request` };
   }
-  if (hasTools) return { tier: "coding", reason: "tools available" };
-  if (hasImages || prompt.length > 400 || contextLength > 12000) {
-    return { tier: "reasoning", reason: "images or large input" };
+  if (intent === "code" || /\b(fix|bug|error|failing|crash)\b/i.test(prompt)) {
+    return { tier: "coding", reason: "coding request" };
   }
+  if (hasTools) return { tier: "coding", reason: "tools available" };
   return { tier: "basic", reason: "short plain request" };
 }
 
