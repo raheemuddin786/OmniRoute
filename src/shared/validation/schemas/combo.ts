@@ -383,6 +383,15 @@ export const comboRuntimeConfigSchema = z
       .object({ method: z.enum(["manual", "provider", "score", "name"]) })
       .passthrough()
       .optional(),
+    orchestratorTiers: z
+      .object({
+        basic: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
+        coding: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
+        reasoning: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
+      })
+      .optional(),
+    orchestratorDynamic: z.boolean().optional(),
+    orchestratorShadow: z.boolean().optional(),
   })
   .passthrough()
   .transform((config) => {
