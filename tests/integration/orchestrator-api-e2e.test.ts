@@ -435,3 +435,110 @@ test("tryOrchestrateDispatch switches models based on task intent and context", 
 
   assert.deepEqual(selectedModels, ["deepseek-coder", "o3-mini", "gemini-flash"]);
 });
+
+test("POST /api/v1/orchestrate checkpoints completed steps and skips them on resume", async () => {
+  const store = new InMemoryCheckpointStore();
+  const executedPrompts: string[] = [];
+  let failStep2 = true;
+
+  const handler = createOrchestrateHandler({
+    checkpointStore: store,
+    createExecutor: ({ request, requestId }) =>
+      createChatStepExecutor({
+        request,
+        requestId,
+        chatFn: async (_req, _raw, body) => {
+          const model = String(body.model);
+          const messages = body.messages as Array<{ role: string; content: string }>;
+          const userMsg = messages.find((m) => m.role === "user")?.content ?? "";
+          executedPrompts.push(userMsg);
+
+          if (userMsg.includes("step-two-prompt") && failStep2) {
+            return new Response(JSON.stringify({ error: { message: "transient failure" } }), {
+              status: 500,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+
+          return Response.json({
+            id: "chatcmpl-resume",
+            model,
+            choices: [
+              {
+                index: 0,
+                finish_reason: "stop",
+                message: {
+                  role: "assistant",
+                  content: `ok:${userMsg}`,
+                },
+              },
+            ],
+          });
+        },
+      }),
+  });
+
+  const payload = {
+    runId: "run-resume-e2e-1",
+    tasks: [
+      {
+        id: "step-1",
+        title: "First step",
+        intent: "general",
+        prompt: "step-one-prompt",
+        dependencies: [],
+        preferredModel: "fast-model",
+      },
+      {
+        id: "step-2",
+        title: "Second step",
+        intent: "general",
+        prompt: "step-two-prompt",
+        dependencies: ["step-1"],
+        preferredModel: "fast-model",
+      },
+    ],
+  };
+
+  // First run: step-1 succeeds, step-2 fails
+  const res1 = await handler(
+    new Request("http://localhost/api/v1/orchestrate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+  );
+  assert.equal(res1.status, 200);
+  const parsed1 = OrchestrateResponseSchema.parse(await res1.json());
+  assert.equal(parsed1.checkpoints["step-1"].status, "done");
+  assert.notEqual(parsed1.checkpoints["step-2"].status, "done");
+  const callsAfterFirstRun = executedPrompts.length;
+  assert.ok(executedPrompts.some((p) => p.includes("step-one-prompt")));
+
+  // Resume run: step-1 must be skipped, step-2 must execute and complete
+  failStep2 = false;
+  const res2 = await handler(
+    new Request("http://localhost/api/v1/orchestrate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+  );
+  assert.equal(res2.status, 200);
+  const parsed2 = OrchestrateResponseSchema.parse(await res2.json());
+  assert.equal(parsed2.status, "completed");
+  assert.equal(parsed2.checkpoints["step-1"].status, "done");
+  assert.equal(parsed2.checkpoints["step-2"].status, "done");
+
+  const resumedCalls = executedPrompts.slice(callsAfterFirstRun);
+  assert.equal(
+    resumedCalls.some((p) => p.includes("step-one-prompt")),
+    false,
+    "step-1 should be skipped on resume"
+  );
+  assert.equal(
+    resumedCalls.some((p) => p.includes("step-two-prompt")),
+    true,
+    "step-2 should execute on resume"
+  );
+});

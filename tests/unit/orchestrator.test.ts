@@ -684,3 +684,42 @@ test("model-level circuit breaker trips after threshold distinct accounts fail, 
   recordModelCircuitSuccess(provider, model);
   assert.equal(isModelCircuitOpen(provider, model), false);
 });
+
+test("FileCheckpointStore handles concurrent writes atomically without lost updates or leftover temp files", async () => {
+  const fs = await import("node:fs/promises");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { FileCheckpointStore } = await import("../../src/lib/orchestrator/checkpointStore.ts");
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "orch-ckpt-"));
+  try {
+    const store = new FileCheckpointStore(tmpDir);
+    const runId = "run-concurrent-1";
+
+    // Fire 12 concurrent set() calls for the same runId
+    await Promise.all(
+      Array.from({ length: 12 }, (_, idx) =>
+        store.set({
+          runId,
+          taskId: `task-${idx}`,
+          status: "done",
+          attempts: 1,
+          updatedAt: Date.now(),
+          output: { text: `ok-${idx}` },
+        })
+      )
+    );
+
+    const all = await store.getAll(runId);
+    assert.equal(Object.keys(all).length, 12);
+    for (let idx = 0; idx < 12; idx++) {
+      assert.equal(all[`task-${idx}`]?.status, "done");
+      assert.equal(all[`task-${idx}`]?.output?.text, `ok-${idx}`);
+    }
+
+    const files = await fs.readdir(tmpDir);
+    assert.deepEqual(files, [`${runId}.json`]);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
