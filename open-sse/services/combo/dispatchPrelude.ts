@@ -1985,8 +1985,30 @@ export async function tryOrchestrateDispatch(
     signal,
   });
 
-  const lastTask = [...tasks].reverse().find((t) => runResult.checkpoints[t.id]?.output?.ok);
-  const finalOutput = lastTask ? runResult.checkpoints[lastTask.id]?.output : undefined;
+  const successfulOutputs = tasks
+    .map((t) => runResult.checkpoints[t.id]?.output)
+    .filter((o): o is NonNullable<typeof o> => Boolean(o?.ok));
+
+  const finalOutput =
+    successfulOutputs.length === 0
+      ? undefined
+      : successfulOutputs.length === 1
+        ? successfulOutputs[0]
+        : (() => {
+            const lastOutput = successfulOutputs[successfulOutputs.length - 1];
+            const mergedContent = successfulOutputs
+              .map((o) => o.content)
+              .filter((c): c is string => typeof c === "string" && c.length > 0)
+              .join("\n\n");
+            const mergedToolCalls = successfulOutputs.flatMap((o) => o.toolCalls ?? []);
+            const mergedOpenAIToolCalls = successfulOutputs.flatMap((o) => o.tool_calls ?? []);
+            return {
+              ...lastOutput,
+              content: mergedContent,
+              ...(mergedToolCalls.length > 0 ? { toolCalls: mergedToolCalls } : {}),
+              ...(mergedOpenAIToolCalls.length > 0 ? { tool_calls: mergedOpenAIToolCalls } : {}),
+            };
+          })();
 
   if (!finalOutput) {
     const failedTask = [...tasks]
