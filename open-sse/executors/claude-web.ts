@@ -694,8 +694,8 @@ export class ClaudeWebExecutor extends BaseExecutor {
         onToolCall: (toolName) => {
           recordClaudeWebToolCalls(turn.conversationId, [toolName]);
         },
-        onComplete: ({ assistantText }) => {
-          commitClaudeWebTurn(turn, assistantText);
+        onComplete: ({ assistantText, toolCalls }) => {
+          commitClaudeWebTurn(turn, assistantText, toolCalls);
           const threadTop = getClaudeWebToolUsageSummary(turn.conversationId, 5);
           if (threadTop.length > 0) {
             log?.debug?.(

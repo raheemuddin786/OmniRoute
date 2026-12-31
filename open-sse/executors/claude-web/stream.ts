@@ -8,7 +8,11 @@ export interface ClaudeWebStreamOptions {
   model: string;
   stream: boolean;
   responseMetadata: Record<string, string>;
-  onComplete(result: { assistantText: string; stopReason: string }): void;
+  onComplete(result: {
+    assistantText: string;
+    stopReason: string;
+    toolCalls?: Array<{ id: string; name: string; input: string }>;
+  }): void;
   onToolCall?(toolName: string): void;
   onFailure(): void;
   log?: ExecutorLog | null;
@@ -619,7 +623,11 @@ function notifyFailure(options: ClaudeWebStreamOptions): void {
 
 function notifyComplete(
   options: ClaudeWebStreamOptions,
-  result: { assistantText: string; stopReason: string }
+  result: {
+    assistantText: string;
+    stopReason: string;
+    toolCalls?: Array<{ id: string; name: string; input: string }>;
+  }
 ): void {
   try {
     options.onComplete(result);
@@ -654,7 +662,11 @@ async function createBufferedResponse(
       }
       if (event.kind === "finish") stopReason = event.stopReason;
     }
-    notifyComplete(options, { assistantText, stopReason });
+    notifyComplete(options, {
+      assistantText,
+      stopReason,
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+    });
 
     const message: Record<string, unknown> = {
       role: "assistant",
@@ -717,6 +729,7 @@ interface StreamingState {
   iterator: AsyncIterator<SemanticEvent, void, void>;
   pendingChunks: Uint8Array[];
   assistantText: string;
+  toolCalls: Array<{ id: string; name: string; input: string }>;
   outcome: "pending" | "completed" | "failed";
   terminal: boolean;
   closed: boolean;
@@ -782,6 +795,7 @@ async function queueSemanticEvent(
   }
   if (event.kind === "tool_call") {
     if (event.name) options.onToolCall?.(event.name);
+    state.toolCalls.push({ id: event.id, name: event.name, input: event.input });
     state.pendingChunks.push(
       encodeStreamEvent(
         state,
@@ -821,7 +835,11 @@ async function queueSemanticEvent(
 
   await state.iterator.return?.();
   state.outcome = "completed";
-  notifyComplete(options, { assistantText: state.assistantText, stopReason: event.stopReason });
+  notifyComplete(options, {
+    assistantText: state.assistantText,
+    stopReason: event.stopReason,
+    ...(state.toolCalls.length > 0 ? { toolCalls: state.toolCalls } : {}),
+  });
   state.pendingChunks.push(
     encodeStreamEvent(
       state,
@@ -913,6 +931,7 @@ function createStreamingResponse(
     ](),
     pendingChunks: [],
     assistantText: "",
+    toolCalls: [],
     outcome: "pending",
     terminal: false,
     closed: false,

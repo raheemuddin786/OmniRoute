@@ -484,4 +484,44 @@ describe("Claude Web conversation sessions", () => {
     );
     assert.equal(unstripped.payload.tools.length, 2);
   });
+
+  it("reuses conversation across process restart (SQLite reload) including tool_calls", async () => {
+    const { __clearInMemoryClaudeWebSessionForTesting } =
+      await import("../../open-sse/executors/claude-web/session.ts");
+    const tools = [
+      { type: "function", function: { name: "Read", parameters: { type: "object" } } },
+    ];
+    const turn1 = prepareClaudeWebTurn(
+      input({ messages: [{ role: "user", content: "read foo.ts" }], tools })
+    );
+    commitClaudeWebTurn(turn1, "", [
+      { id: "call_1", name: "Read", input: JSON.stringify({ path: "foo.ts" }) },
+    ]);
+
+    // Simulate process restart: clear in-memory Map only, keep SQLite claude_web_sessions
+    __clearInMemoryClaudeWebSessionForTesting();
+
+    const turn2 = prepareClaudeWebTurn(
+      input({
+        messages: [
+          { role: "user", content: "read foo.ts" },
+          {
+            role: "assistant",
+            content: "",
+            tool_calls: [
+              {
+                id: "call_1",
+                type: "function",
+                function: { name: "Read", arguments: JSON.stringify({ path: "foo.ts" }) },
+              },
+            ],
+          },
+          { role: "tool", content: "file contents" },
+        ],
+        tools,
+      })
+    );
+    assert.equal(turn2.conversationId, turn1.conversationId);
+    assert.equal(turn2.parentMessageUuid, turn1.assistantMessageUuid);
+  });
 });

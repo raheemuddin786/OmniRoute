@@ -720,10 +720,27 @@ export function prepareClaudeWebTurn(input: PrepareClaudeWebTurnInput): Prepared
     : prepareCompletionTurn(input, context);
 }
 
-export function commitClaudeWebTurn(turn: PreparedClaudeWebTurn, assistantText: string): void {
+export function commitClaudeWebTurn(
+  turn: PreparedClaudeWebTurn,
+  assistantText: string,
+  toolCalls?: ReadonlyArray<{ id: string; name: string; input: string }>
+): void {
+  const formattedToolCalls =
+    toolCalls && toolCalls.length > 0
+      ? formatToolCallsText(
+          toolCalls.map((tc) => ({
+            id: tc.id,
+            type: "function",
+            function: { name: tc.name, arguments: tc.input },
+          }))
+        )
+      : "";
+  const combinedAssistantContent = [assistantText, formattedToolCalls]
+    .filter((s) => s.trim().length > 0)
+    .join("\n");
   const completedTranscript = [
     ...turn.commitTranscript.map((message) => ({ ...message })),
-    { role: "assistant", content: assistantText },
+    { role: "assistant", content: combinedAssistantContent },
   ];
   const cacheKey = makeCacheKey(turn.accountScope, completedTranscript);
   if (turn.operation === "retry_completion" && turn.sourceCacheKey) {
