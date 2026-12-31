@@ -893,7 +893,7 @@ test("orchestrator does not fan out on 401 auth error", async () => {
         return {
           ok: false,
           content: "",
-          error: "Unauthorized",
+          error: "Invalid request payload",
           errorStatus: 401,
           modelUsed: model,
         };

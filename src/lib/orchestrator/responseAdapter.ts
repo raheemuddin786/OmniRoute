@@ -1,3 +1,4 @@
+import { AUTH_CREDENTIAL_ERROR_PATTERNS } from "../../../open-sse/services/accountFallback.ts";
 import type { StepResponse } from "./types.ts";
 
 export type AdaptAction = "advance" | "retry_same" | "escalate_model" | "abort";
@@ -39,16 +40,33 @@ export function inspectAndAdapt(
     return { action: "advance", reason: "valid_response" };
   }
 
-  // Request-level errors (400/401) are not fixed by trying another model — abort fast.
-  if (!response.ok && (response.errorStatus === 400 || response.errorStatus === 401)) {
-    return { action: "abort", reason: `request_error_${response.errorStatus}` };
+  // Request-level errors (400) are not fixed by trying another model — abort fast.
+  // 401: distinguish provider-credential errors (escalate) from request-shape errors (abort).
+  if (!response.ok && response.errorStatus === 400) {
+    return { action: "abort", reason: "request_error_400" };
+  }
+  if (!response.ok && response.errorStatus === 401) {
+    const isProviderCredentialError = AUTH_CREDENTIAL_ERROR_PATTERNS.some((p) =>
+      p.test(response.error ?? "")
+    );
+    if (isProviderCredentialError) {
+      return hasFallbackModel
+        ? { action: "escalate_model", reason: response.error ?? "provider_auth_error" }
+        : { action: "abort", reason: response.error ?? "request_error_401" };
+    }
+    return { action: "abort", reason: "request_error_401" };
   }
 
-  // 5xx, 429, circuit breaker: escalate if another candidate exists, else abort (no same-model retry).
+  // 5xx (500, 502, 503, 504), 429, model-locked, circuit breaker:
+  // escalate immediately if another candidate exists, else abort (no same-model retry).
   if (
     !response.ok &&
-    (response.errorStatus === 503 ||
+    (response.errorStatus === 500 ||
+      response.errorStatus === 502 ||
+      response.errorStatus === 503 ||
+      response.errorStatus === 504 ||
       response.errorStatus === 429 ||
+      /model[-_\s]?locked/i.test(response.error ?? "") ||
       /circuit breaker/i.test(response.error ?? ""))
   ) {
     return hasFallbackModel

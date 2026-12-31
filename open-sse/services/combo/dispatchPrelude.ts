@@ -1429,21 +1429,24 @@ async function buildDynamicPicker(
         (c) => `${c.modelStr} cost=${c.costPer1MTokens} fit=${c.fitness} ctx=${c.contextLength}`
       );
     log.info?.("COMBO", `Orchestrate dynamic top ${tier}: ${top.join(" | ")}`);
-    // Return top 10 + 1 per distinct provider (capped at 3 total for the step executor).
-    // The dagPlanner expects this shape for modelCandidates; the step executor
-    // (executeTaskWithWatchdog) will cap attempts at 3 models per task.
-    const primary = ranked.slice(0, 10);
-    const seenProviders = new Set<string>();
-    const diverse: string[] = [];
-    for (const c of ranked) {
+    // Return top 1 + first from a different provider + third (capped at 3).
+    const top1 = ranked[0].modelStr;
+    const top1Provider = top1.includes("/") ? top1.split("/")[0] : top1;
+    const firstDifferent = ranked.find((c) => {
       const p = c.modelStr.includes("/") ? c.modelStr.split("/")[0] : c.modelStr;
-      if (!seenProviders.has(p)) {
-        seenProviders.add(p);
-        diverse.push(c.modelStr);
+      return p !== top1Provider;
+    })?.modelStr;
+    const picked = [top1];
+    if (firstDifferent && firstDifferent !== top1) {
+      picked.push(firstDifferent);
+    }
+    for (const c of ranked) {
+      if (picked.length >= 3) break;
+      if (!picked.includes(c.modelStr)) {
+        picked.push(c.modelStr);
       }
     }
-    const combined = Array.from(new Set([...primary, ...diverse]));
-    return combined.slice(0, 3);
+    return picked;
   };
   return { pick, bindings };
 }
@@ -1774,7 +1777,13 @@ export async function tryOrchestrateDispatch(
 
   const enableIntentDirectives = process.env.OMNIROUTE_ORCHESTRATOR_INTENT_DIRECTIVES === "true";
 
-  const executor: StepExecutor = async ({ task, model, payload, priorOutputs, signal }) => {
+  const executor: StepExecutor = async ({
+    task,
+    model,
+    payload,
+    priorOutputs,
+    signal: _signal,
+  }) => {
     const stepMessages: Array<{ role: string; content: unknown }> = [];
     const systemParts: string[] = [];
 
@@ -1836,9 +1845,15 @@ export async function tryOrchestrateDispatch(
 
     try {
       const binding = shadow ? undefined : dynamic?.bindings.get(model);
+      // Do not pass orchestratorRunner's raw perAttemptTimeoutMs signal as modelAbortSignal,
+      // because handleSingleModelWithTimeout already enforces a first-output gate via
+      // targetTimeoutRunner and must not abort a healthy stream that is still producing data.
+      const parentAbort = args.signal ?? undefined;
       const targetWithSignal = binding
-        ? { ...binding, modelAbortSignal: signal }
-        : { modelAbortSignal: signal };
+        ? { ...binding, ...(parentAbort ? { modelAbortSignal: parentAbort } : {}) }
+        : parentAbort
+          ? { modelAbortSignal: parentAbort }
+          : undefined;
       const response = await handleSingleModelWithTimeout(
         stepBody,
         model,
