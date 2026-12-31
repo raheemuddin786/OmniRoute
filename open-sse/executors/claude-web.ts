@@ -435,6 +435,10 @@ async function errorResponseForTransport(
     invalidateClaudeWebTurn(turn, "conversation");
     return makeErrorResponse(401, "Session expired or invalid");
   }
+  if (result.status === 404 || result.status === 410) {
+    invalidateClaudeWebTurn(turn, "conversation");
+    return makeErrorResponse(result.status, `Claude Web conversation not found (${result.status})`);
+  }
   if (result.status === 429) {
     const extraHeaders: Record<string, string> = {};
     const upstreamRetryAfter = normalizeForwardedRetryAfter(result.headers.get("retry-after"));
