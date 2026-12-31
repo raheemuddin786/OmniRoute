@@ -524,4 +524,66 @@ describe("Claude Web conversation sessions", () => {
     assert.equal(turn2.conversationId, turn1.conversationId);
     assert.equal(turn2.parentMessageUuid, turn1.assistantMessageUuid);
   });
+
+  it("reuses conversation across multiple requests without creating extra Untitled conversations", () => {
+    const turn1 = prepareClaudeWebTurn(input(firstTurnBody("hello")));
+    assert.ok(turn1.payload.create_conversation_params);
+    commitClaudeWebTurn(turn1, "hi there");
+
+    const turn2 = prepareClaudeWebTurn(
+      input(followUpBody("  hello  ", "hi there", "how are you?"))
+    );
+    assert.equal(turn2.conversationId, turn1.conversationId);
+    assert.equal(turn2.parentMessageUuid, turn1.assistantMessageUuid);
+    assert.equal("create_conversation_params" in turn2.payload, false);
+    commitClaudeWebTurn(turn2, "doing great");
+
+    const turn3 = prepareClaudeWebTurn(
+      input({
+        messages: [
+          { role: "user", content: "hello" },
+          { role: "assistant", content: "hi there" },
+          { role: "user", content: "how are you?" },
+          { role: "assistant", content: "doing great" },
+          { role: "user", content: "bye" },
+        ],
+      })
+    );
+    assert.equal(turn3.conversationId, turn1.conversationId);
+    assert.equal(turn3.parentMessageUuid, turn2.assistantMessageUuid);
+    assert.equal("create_conversation_params" in turn3.payload, false);
+  });
+
+  it("isolates conversations across different cookies", () => {
+    const turnA = prepareClaudeWebTurn(
+      input(firstTurnBody("hello"), {
+        credentials: {},
+        normalizedCookie: "sessionKey=cookie-alpha",
+      })
+    );
+    commitClaudeWebTurn(turnA, "answer a");
+
+    const turnB = prepareClaudeWebTurn(
+      input(followUpBody("hello", "answer a", "follow up"), {
+        credentials: {},
+        normalizedCookie: "sessionKey=cookie-beta",
+      })
+    );
+    assert.notEqual(turnB.conversationId, turnA.conversationId);
+    assert.ok(turnB.payload.create_conversation_params);
+  });
+
+  it("recovers from stale conversation ID (404) by creating new conversation", () => {
+    const turn1 = prepareClaudeWebTurn(input(firstTurnBody("q1")));
+    commitClaudeWebTurn(turn1, "a1");
+
+    const turn2 = prepareClaudeWebTurn(input(followUpBody("q1", "a1", "q2")));
+    assert.equal(turn2.conversationId, turn1.conversationId);
+
+    invalidateClaudeWebTurn(turn2, "conversation");
+
+    const turn3 = prepareClaudeWebTurn(input(followUpBody("q1", "a1", "q2")));
+    assert.notEqual(turn3.conversationId, turn1.conversationId);
+    assert.ok(turn3.payload.create_conversation_params);
+  });
 });
