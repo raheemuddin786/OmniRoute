@@ -997,3 +997,452 @@ test("tier mode tries only the selected model (no fallback)", async () => {
   assert.equal(res.checkpoints[taskId]?.status, "failed");
   assert.equal(res.checkpoints[taskId]?.modelUsed, "tier-model-a");
 });
+
+test("500 error fails over to next model immediately (no same-model retry)", async () => {
+  const tried: string[] = [];
+  const res = await runTaskDag({
+    runId: "run-500-failover",
+    tasks: [
+      {
+        id: "t1",
+        title: "Basic task",
+        intent: "general",
+        prompt: "Hello",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 2,
+        preferredModel: "model-a",
+        fallbackModel: "model-b",
+        modelCandidates: ["model-a", "model-b"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried.push(model);
+      if (model === "model-a") {
+        return {
+          ok: false,
+          content: "",
+          error: "Internal server error",
+          errorStatus: 500,
+          modelUsed: model,
+        };
+      }
+      return { ok: true, content: "recovered", modelUsed: model };
+    },
+  });
+
+  assert.equal(res.status, "completed");
+  assert.deepEqual(tried, ["model-a", "model-b"]);
+  assert.equal(res.checkpoints["t1"]?.modelUsed, "model-b");
+});
+
+test("502 error fails over to next model immediately", async () => {
+  const tried: string[] = [];
+  const res = await runTaskDag({
+    runId: "run-502-failover",
+    tasks: [
+      {
+        id: "t1",
+        title: "Basic task",
+        intent: "general",
+        prompt: "Hello",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 2,
+        preferredModel: "model-a",
+        fallbackModel: "model-b",
+        modelCandidates: ["model-a", "model-b"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried.push(model);
+      if (model === "model-a") {
+        return {
+          ok: false,
+          content: "",
+          error: "Bad gateway",
+          errorStatus: 502,
+          modelUsed: model,
+        };
+      }
+      return { ok: true, content: "recovered", modelUsed: model };
+    },
+  });
+
+  assert.equal(res.status, "completed");
+  assert.deepEqual(tried, ["model-a", "model-b"]);
+  assert.equal(res.checkpoints["t1"]?.modelUsed, "model-b");
+});
+
+test("504 error fails over to next model immediately", async () => {
+  const tried: string[] = [];
+  const res = await runTaskDag({
+    runId: "run-504-failover",
+    tasks: [
+      {
+        id: "t1",
+        title: "Basic task",
+        intent: "general",
+        prompt: "Hello",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 2,
+        preferredModel: "model-a",
+        fallbackModel: "model-b",
+        modelCandidates: ["model-a", "model-b"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried.push(model);
+      if (model === "model-a") {
+        return {
+          ok: false,
+          content: "",
+          error: "Gateway timeout",
+          errorStatus: 504,
+          modelUsed: model,
+        };
+      }
+      return { ok: true, content: "recovered", modelUsed: model };
+    },
+  });
+
+  assert.equal(res.status, "completed");
+  assert.deepEqual(tried, ["model-a", "model-b"]);
+  assert.equal(res.checkpoints["t1"]?.modelUsed, "model-b");
+});
+
+test("model-locked error fails over to next model immediately", async () => {
+  const tried: string[] = [];
+  const res = await runTaskDag({
+    runId: "run-model-locked",
+    tasks: [
+      {
+        id: "t1",
+        title: "Basic task",
+        intent: "general",
+        prompt: "Hello",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 2,
+        preferredModel: "model-a",
+        fallbackModel: "model-b",
+        modelCandidates: ["model-a", "model-b"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried.push(model);
+      if (model === "model-a") {
+        return {
+          ok: false,
+          content: "",
+          error: "model-locked: temporary lockout",
+          modelUsed: model,
+        };
+      }
+      return { ok: true, content: "recovered", modelUsed: model };
+    },
+  });
+
+  assert.equal(res.status, "completed");
+  assert.deepEqual(tried, ["model-a", "model-b"]);
+  assert.equal(res.checkpoints["t1"]?.modelUsed, "model-b");
+});
+
+test("provider diversity: second candidate is from different provider when top 2 share provider", async () => {
+  const tried: string[] = [];
+  const res = await runTaskDag({
+    runId: "run-provider-diversity",
+    tasks: [
+      {
+        id: "t1",
+        title: "Basic task",
+        intent: "general",
+        prompt: "Hello",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 2,
+        preferredModel: "gemini/a",
+        fallbackModel: "cohere/c",
+        modelCandidates: ["gemini/a", "gemini/b", "cohere/c"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried.push(model);
+      if (model === "gemini/a") {
+        return {
+          ok: false,
+          content: "",
+          error: "Service unavailable",
+          errorStatus: 503,
+          modelUsed: model,
+        };
+      }
+      return { ok: true, content: "ok", modelUsed: model };
+    },
+  });
+
+  assert.equal(res.status, "completed");
+  assert.deepEqual(tried, ["gemini/a", "cohere/c"]);
+  assert.equal(res.checkpoints["t1"]?.modelUsed, "cohere/c");
+});
+
+test("slow healthy response (streaming, producing data) survives per-attempt timeout", async () => {
+  let aborted = false;
+  const res = await runTaskDag({
+    runId: "run-slow-healthy-stream",
+    tasks: [
+      {
+        id: "t1",
+        title: "Streaming task",
+        intent: "general",
+        prompt: "Stream response",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 1,
+        preferredModel: "model-a",
+        modelCandidates: ["model-a"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model, signal }) => {
+      signal.addEventListener("abort", () => {
+        aborted = true;
+      });
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          const encoder = new TextEncoder();
+          for (const chunk of ["chunk1 ", "chunk2 ", "chunk3"]) {
+            await new Promise((r) => setTimeout(r, 25));
+            controller.enqueue(encoder.encode(chunk));
+          }
+          controller.close();
+        },
+      });
+      const response = new Response(stream, { status: 200 });
+      const text = await response.text();
+      return { ok: true, content: text, modelUsed: model };
+    },
+  });
+
+  assert.equal(aborted, false);
+  assert.equal(res.status, "completed");
+  assert.equal(res.checkpoints["t1"]?.output?.content, "chunk1 chunk2 chunk3");
+});
+
+test("hung call (no output) fails over to next model", async () => {
+  const tried: string[] = [];
+  const res = await runTaskDag({
+    runId: "run-hung-failover",
+    tasks: [
+      {
+        id: "t1",
+        title: "Hung task",
+        intent: "general",
+        prompt: "Hello",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 1,
+        preferredModel: "model-a",
+        fallbackModel: "model-b",
+        modelCandidates: ["model-a", "model-b"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model, signal }) => {
+      tried.push(model);
+      if (model === "model-a") {
+        await new Promise<void>((_, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+      }
+      return { ok: true, content: "recovered", modelUsed: model };
+    },
+  });
+
+  assert.equal(res.status, "completed");
+  assert.deepEqual(tried, ["model-a", "model-b"]);
+  assert.equal(res.checkpoints["t1"]?.modelUsed, "model-b");
+});
+
+test("provider 401 (credential error) escalates to next provider; request 400 aborts", async () => {
+  const tried401: string[] = [];
+  const res401 = await runTaskDag({
+    runId: "run-401-credential",
+    tasks: [
+      {
+        id: "t1",
+        title: "Auth task",
+        intent: "general",
+        prompt: "Hello",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 1,
+        preferredModel: "gemini/a",
+        fallbackModel: "cohere/c",
+        modelCandidates: ["gemini/a", "cohere/c"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried401.push(model);
+      if (model === "gemini/a") {
+        return {
+          ok: false,
+          content: "",
+          error: "invalid api key",
+          errorStatus: 401,
+          modelUsed: model,
+        };
+      }
+      return { ok: true, content: "ok", modelUsed: model };
+    },
+  });
+
+  assert.equal(res401.status, "completed");
+  assert.deepEqual(tried401, ["gemini/a", "cohere/c"]);
+
+  const tried400: string[] = [];
+  const res400 = await runTaskDag({
+    runId: "run-400-abort",
+    tasks: [
+      {
+        id: "t1",
+        title: "Bad request task",
+        intent: "general",
+        prompt: "Hello",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 1,
+        preferredModel: "gemini/a",
+        fallbackModel: "cohere/c",
+        modelCandidates: ["gemini/a", "cohere/c"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried400.push(model);
+      return {
+        ok: false,
+        content: "",
+        error: "bad request",
+        errorStatus: 400,
+        modelUsed: model,
+      };
+    },
+  });
+
+  assert.equal(res400.status, "partial");
+  assert.deepEqual(tried400, ["gemini/a"]);
+});
+
+test("tier mode tries only the selected model (no fallback) on 500", async () => {
+  const { planDag } = await import("../../src/lib/orchestrator/dagPlanner.ts");
+  const tiers = { basic: "tier-a", coding: "tier-b", reasoning: "tier-c" };
+  const tasks = planDag({
+    messages: [{ role: "user", content: "short plain request" }],
+    tiers,
+    modelCandidates: ["tier-a", "tier-b", "tier-c"],
+    knownModels: ["tier-a", "tier-b", "tier-c"],
+  });
+
+  assert.deepEqual(tasks[0].modelCandidates, ["tier-a"]);
+  const tried: string[] = [];
+  const res = await runTaskDag({
+    runId: "run-tier-mode-500",
+    tasks,
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried.push(model);
+      return {
+        ok: false,
+        content: "",
+        error: "Internal server error",
+        errorStatus: 500,
+        modelUsed: model,
+      };
+    },
+  });
+
+  assert.deepEqual(tried, ["tier-a"]);
+  assert.equal(res.status, "partial");
+  assert.equal(res.checkpoints[tasks[0].id]?.status, "failed");
+});
+
+test("all candidates fail: real upstream status and message returned", async () => {
+  const tried: string[] = [];
+  const res = await runTaskDag({
+    runId: "run-all-fail-502",
+    tasks: [
+      {
+        id: "t1",
+        title: "All fail task",
+        intent: "general",
+        prompt: "Hello",
+        dependencies: [],
+        requiredTools: [],
+        timeoutMs: 5000,
+        maxRetries: 1,
+        preferredModel: "model-a",
+        fallbackModel: "model-b",
+        modelCandidates: ["model-a", "model-b"],
+      },
+    ],
+    availableTools: [],
+    contextChunks: [],
+    checkpointStore: new InMemoryCheckpointStore(),
+    executor: async ({ model }) => {
+      tried.push(model);
+      return {
+        ok: false,
+        content: "",
+        error: `Bad Gateway from upstream (${model})`,
+        errorStatus: 502,
+        modelUsed: model,
+      };
+    },
+  });
+
+  assert.equal(res.status, "partial");
+  assert.deepEqual(tried, ["model-a", "model-b"]);
+  assert.equal(res.checkpoints["t1"]?.status, "failed");
+  assert.equal(res.checkpoints["t1"]?.output?.errorStatus, 502);
+  assert.equal(
+    res.checkpoints["t1"]?.output?.error?.includes("Bad Gateway from upstream (model-b)"),
+    true
+  );
+});
