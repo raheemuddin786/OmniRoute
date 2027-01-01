@@ -3,8 +3,18 @@ import { describe, it } from "node:test";
 
 import { transformToClaude } from "../../open-sse/executors/claude-web/payload.ts";
 import { uploadClaudeWebImage } from "../../open-sse/executors/claude-web/attachments.ts";
+import type { TlsFetchResult } from "../../open-sse/services/tlsClientBase.ts";
 
 const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+
+function makeTlsFetchResult(status: number, text: string): TlsFetchResult {
+  return {
+    status,
+    headers: new Headers(),
+    text,
+    body: null,
+  };
+}
 
 describe("Claude Web attachment forwarding (#14742)", () => {
   it("forwards a text file part as a claude.ai attachment", () => {
@@ -106,11 +116,7 @@ describe("Claude Web attachment forwarding (#14742)", () => {
       timeoutMs: 5000,
       fetchFn: async (url, init) => {
         calls.push({ url, method: init?.method });
-        return {
-          status: 200,
-          headers: {},
-          text: JSON.stringify({ file_uuid: "file-uuid-789" }),
-        };
+        return makeTlsFetchResult(200, JSON.stringify({ file_uuid: "file-uuid-789" }));
       },
     });
 
@@ -118,7 +124,7 @@ describe("Claude Web attachment forwarding (#14742)", () => {
     assert.equal(calls.length, 1);
     assert.equal(
       calls[0].url,
-      "https://claude.ai/api/organizations/org-123/chat_conversations/conv-456/wiggle/upload-file"
+      "https://claude.ai/api/organizations/org-123/conversations/conv-456/wiggle/upload-file"
     );
     assert.equal(calls[0].method, "POST");
 
@@ -135,11 +141,7 @@ describe("Claude Web attachment forwarding (#14742)", () => {
           cookieHeader: "sessionKey=abc",
           headers: {},
           timeoutMs: 5000,
-          fetchFn: async () => ({
-            status: 404,
-            headers: {},
-            text: "Not Found",
-          }),
+          fetchFn: async () => makeTlsFetchResult(404, "Not Found"),
         }),
       /Claude Web image upload failed \(404\)/
     );
