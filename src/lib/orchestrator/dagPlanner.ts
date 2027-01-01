@@ -57,6 +57,32 @@ function extractTextContent(content: unknown): string {
   return "";
 }
 
+/**
+ * Extract only the user's original prompt, filtering out vision bridge descriptions.
+ * Vision bridge adds descriptions like: "[Image 1]: The image is... reads: 'USER_PROMPT'. The assistant's reply..."
+ * We want to extract just the USER_PROMPT part.
+ */
+function extractUserPrompt(content: unknown): string {
+  const text = extractTextContent(content);
+  if (!text) return "";
+
+  // Vision bridge descriptions contain: "reads: \"USER_PROMPT\"" or similar patterns
+  // Extract the user's actual prompt from vision bridge descriptions
+  const readsMatch = text.match(/reads:\s*["']([^"']+)["']/);
+  if (readsMatch) {
+    return readsMatch[1].trim();
+  }
+
+  // Also check for patterns like: "reads: USER_PROMPT" (without quotes)
+  const readsUnquotedMatch = text.match(/reads:\s*([^.]+)/);
+  if (readsUnquotedMatch) {
+    return readsUnquotedMatch[1].trim();
+  }
+
+  // If no vision bridge pattern detected, return the original text
+  return text;
+}
+
 function hasImageContent(messages: RawChatMessage[]): boolean {
   return messages.some((msg) => {
     if (!Array.isArray(msg?.content)) return false;
@@ -416,14 +442,14 @@ export function planDag(input: DagPlannerInput): TaskNode[] {
   let userPrompt = "";
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i]?.role === "user") {
-      userPrompt = extractTextContent(messages[i]?.content);
+      userPrompt = extractUserPrompt(messages[i]?.content);
       if (userPrompt) break;
     }
   }
 
   if (!userPrompt) {
     userPrompt = messages
-      .map((m) => extractTextContent(m?.content))
+      .map((m) => extractUserPrompt(m?.content))
       .filter(Boolean)
       .join("\n")
       .trim();
