@@ -1986,6 +1986,11 @@ export async function tryOrchestrateDispatch(
   };
 
   log.info?.("COMBO", `Orchestrate dispatch starting ${tasks.length} task(s) for ${combo.name}`);
+  const configuredConcurrency = Number(process.env.OMNIROUTE_ORCHESTRATE_MAX_CONCURRENCY);
+  const maxConcurrencyCap =
+    Number.isFinite(configuredConcurrency) && configuredConcurrency >= 1
+      ? Math.floor(configuredConcurrency)
+      : 4;
   const runResult = await runTaskDag({
     runId,
     tasks,
@@ -1993,7 +1998,7 @@ export async function tryOrchestrateDispatch(
     contextChunks,
     checkpointStore,
     executor,
-    maxConcurrency: Math.min(2, Math.max(1, effectiveTargets.length)),
+    maxConcurrency: Math.min(maxConcurrencyCap, Math.max(1, effectiveTargets.length)),
     signal,
   });
 

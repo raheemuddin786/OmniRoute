@@ -207,8 +207,24 @@ export function extractFactsFromText(text: string): ExtractedFact[] {
  * @param apiKeyId - API key owning this memory
  * @param sessionId - Session context for the memory
  */
+const recentExtractions = new Map<string, number>();
+const EXTRACTION_DEDUP_WINDOW_MS = 2000;
+
 export function extractFacts(response: string, apiKeyId: string, sessionId: string): void {
   if (!response || !apiKeyId || !sessionId) return;
+
+  const now = Date.now();
+  const dedupKey = `${apiKeyId}:${sessionId}:${response.length}:${response.slice(0, 128)}`;
+  const lastSeen = recentExtractions.get(dedupKey);
+  if (lastSeen !== undefined && now - lastSeen < EXTRACTION_DEDUP_WINDOW_MS) {
+    return;
+  }
+  recentExtractions.set(dedupKey, now);
+  if (recentExtractions.size > 256) {
+    for (const [k, ts] of recentExtractions) {
+      if (now - ts >= EXTRACTION_DEDUP_WINDOW_MS) recentExtractions.delete(k);
+    }
+  }
 
   const cappedResponse = capExtractionText(response);
 
