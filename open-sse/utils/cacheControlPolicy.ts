@@ -126,6 +126,8 @@ const CACHING_PROVIDERS = new Set([
   // Bedrock Converse caches only at explicit `cachePoint` blocks, which the Bedrock
   // executor builds from the client's cache_control markers.
   "bedrock",
+  // claude-web uses OpenAI-format requests and preserves explicit cache_control markers.
+  "claude-web",
 ]);
 
 /**
@@ -150,6 +152,8 @@ const OPENAI_FORMAT_CACHE_CONTROL_PROVIDERS = new Set([
   "xiaomi-mimo",
   // The Bedrock executor turns these markers into Converse `cachePoint` blocks.
   "bedrock",
+  // claude-web uses OpenAI-format requests and preserves explicit cache_control markers.
+  "claude-web",
 ]);
 
 /** Providers whose cache is populated from the longest matching prefix without
