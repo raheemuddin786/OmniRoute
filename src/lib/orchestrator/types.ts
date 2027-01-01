@@ -38,6 +38,7 @@ export type TaskNode = z.infer<typeof TaskNodeSchema>;
 export interface StepResponse {
   ok: boolean;
   content: string;
+  thinkingBlocks?: Array<{ type: "thinking"; thinking: string; signature?: string }>;
   toolCalls?: Array<{ name: string; arguments: Record<string, unknown> }>;
   tool_calls?: Array<{
     id?: string;
