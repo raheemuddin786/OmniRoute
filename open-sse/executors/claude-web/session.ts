@@ -672,6 +672,7 @@ function prepareCompletionTurn(
   const stripMcpTools =
     (input.credentials as { providerSpecificData?: { stripMcpTools?: boolean } })
       ?.providerSpecificData?.stripMcpTools === true;
+  const strippedMcpToolNames: string[] = [];
   const baseTools =
     stripMcpTools && Array.isArray(input.body.tools)
       ? input.body.tools.filter((t) => {
@@ -682,9 +683,18 @@ function prepareCompletionTurn(
               : typeof rec?.name === "string"
                 ? rec.name
                 : "";
-          return !toolName.startsWith("mcp__");
+          if (toolName.startsWith("mcp__")) {
+            strippedMcpToolNames.push(toolName);
+            return false;
+          }
+          return true;
         })
       : input.body.tools;
+  if (strippedMcpToolNames.length > 0) {
+    console.info(
+      `[CLAUDE-WEB] Stripped ${strippedMcpToolNames.length} MCP tool(s) (stripMcpTools=true): ${strippedMcpToolNames.join(", ")}`
+    );
+  }
   const currentToolsHash = hashTools(baseTools);
   // [Unknown] pending live test whether claude.ai persists tools across turns when tools: [] is sent.
   const omitTools =

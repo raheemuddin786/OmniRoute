@@ -126,9 +126,26 @@ export function transformOpenAiTools(tools: unknown): ClaudeWebRequestPayload["t
   if (!Array.isArray(tools)) return [];
 
   const transformed: ClaudeWebRequestPayload["tools"] = [];
+  const droppedNames: string[] = [];
   for (const candidate of tools) {
     const transformedTool = transformOpenAiTool(candidate);
-    if (transformedTool) transformed.push(transformedTool);
+    if (transformedTool) {
+      transformed.push(transformedTool);
+    } else {
+      const rec = candidate as { name?: unknown; function?: { name?: unknown } } | null;
+      const name =
+        typeof rec?.function?.name === "string"
+          ? rec.function.name
+          : typeof rec?.name === "string"
+            ? rec.name
+            : "<unnamed>";
+      droppedNames.push(name);
+    }
+  }
+  if (droppedNames.length > 0) {
+    console.warn(
+      `[CLAUDE-WEB] Dropped ${droppedNames.length} invalid/unsupported tool(s) during transformOpenAiTools: ${droppedNames.join(", ")}`
+    );
   }
 
   return transformed;
