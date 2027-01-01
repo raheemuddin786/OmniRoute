@@ -605,4 +605,47 @@ describe("Claude Web conversation sessions", () => {
     assert.equal(followUp.parentMessageUuid, first.assistantMessageUuid);
     assert.equal("create_conversation_params" in followUp.payload, false);
   });
+
+  it("throws when request has no user message", () => {
+    assert.throws(
+      () =>
+        prepareClaudeWebTurn(
+          input({
+            messages: [{ role: "assistant", content: "only assistant" }],
+          })
+        ),
+      /No user message found in request/
+    );
+  });
+
+  it("reuses committed conversation when prior turn had multiple trailing assistant prefill messages", () => {
+    const first = prepareClaudeWebTurn(
+      input({
+        messages: [
+          { role: "user", content: "first question" },
+          { role: "assistant", content: "prefill 1" },
+          { role: "assistant", content: "prefill 2" },
+        ],
+      })
+    );
+    assert.equal(first.commitTranscript.length, 1);
+    assert.equal(first.commitTranscript[0].role, "user");
+    assert.equal(first.commitTranscript[0].content, "first question");
+    commitClaudeWebTurn(first, "first answer");
+
+    const followUp = prepareClaudeWebTurn(
+      input(followUpBody("first question", "first answer", "second question"))
+    );
+    assert.equal(followUp.conversationId, first.conversationId);
+    assert.equal(followUp.parentMessageUuid, first.assistantMessageUuid);
+    assert.equal("create_conversation_params" in followUp.payload, false);
+  });
+
+  it("prepares first turn as a new conversation with create_conversation_params", () => {
+    const first = prepareClaudeWebTurn(input(firstTurnBody("hello")));
+    assert.ok(first.conversationId);
+    assert.equal(first.parentMessageUuid, undefined);
+    assert.equal(first.pageUrl, "https://claude.ai/new");
+    assert.ok("create_conversation_params" in first.payload);
+  });
 });
