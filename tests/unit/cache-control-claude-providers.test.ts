@@ -1,6 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  providerHonorsOpenAIFormatCacheControl,
   providerSupportsCaching,
   shouldPreserveCacheControl,
 } from "../../open-sse/utils/cacheControlPolicy.ts";
@@ -29,6 +30,21 @@ describe("Cache Control Policy - Claude Protocol Providers", () => {
 
     // Non-caching providers
     assert.equal(providerSupportsCaching("gemini", "gemini"), false);
+  });
+
+  test("claude-web preserves OpenAI-format client cache_control markers", () => {
+    assert.equal(providerSupportsCaching("claude-web", "openai"), true);
+    assert.equal(providerHonorsOpenAIFormatCacheControl("claude-web"), true);
+    assert.equal(
+      shouldPreserveCacheControl({
+        userAgent: "Claude-Code/1.0.0",
+        isCombo: false,
+        targetProvider: "claude-web",
+        targetFormat: "openai",
+        settings: { alwaysPreserveClientCache: "auto" },
+      }),
+      true
+    );
   });
 
   test("shouldPreserveCacheControl preserves for Claude-format providers with Claude Code client", () => {
