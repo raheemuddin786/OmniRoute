@@ -239,9 +239,6 @@ export function runMemoryExtractionGate(input: {
   }
 
   const requestMemoryText = extractMemoryTextFromRequestBody(requestBody ?? null);
-  if (requestMemoryText) {
-    extractFacts(requestMemoryText, memoryOwnerId, pipelineSessionId);
-  }
 
   // Both callers pass the response from before PII response sanitization (non-streaming:
   // ahead of the post-call guardrails; streaming: upstream of the PII SSE transform), so
@@ -252,7 +249,9 @@ export function runMemoryExtractionGate(input: {
     false,
     PII_STORED
   ).text;
-  if (responseMemoryText) {
-    extractFacts(responseMemoryText, memoryOwnerId, pipelineSessionId);
+
+  const combinedMemoryText = [requestMemoryText, responseMemoryText].filter(Boolean).join("\n");
+  if (combinedMemoryText) {
+    extractFacts(combinedMemoryText, memoryOwnerId, pipelineSessionId);
   }
 }

@@ -183,11 +183,11 @@ test("runMemoryExtractionGate: extracts BOTH request and response text when vide
   });
   assert.equal(
     extractFacts.calls.length,
-    2,
-    "both request- and response-derived extraction run on the ordinary (non-video) path"
+    1,
+    "request- and response-derived extraction run in a single extractFacts call on the ordinary (non-video) path"
   );
   assert.match(extractFacts.calls[0][0], /secret words/);
-  assert.match(extractFacts.calls[1][0], /a normal reply/);
+  assert.match(extractFacts.calls[0][0], /a normal reply/);
   assert.equal(extractFacts.calls[0][1], "key-1");
   assert.equal(extractFacts.calls[0][2], "session-1");
 });
