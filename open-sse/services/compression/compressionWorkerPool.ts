@@ -197,8 +197,20 @@ export class CompressionWorkerPool {
       (() => {
         // The worker is colocated after the build. Let Node open the installed path
         // directly instead of letting Turbopack resolve it in the bundle's module graph.
-        const options = { resourceLimits: { maxOldGenerationSizeMb: this.maxOldGenerationSizeMb } };
-        return Reflect.construct(Worker, [resolveWorkerFile(), options]) as Worker;
+        const workerFile = resolveWorkerFile();
+        const options: {
+          resourceLimits: { maxOldGenerationSizeMb: number };
+          execArgv?: string[];
+        } = { resourceLimits: { maxOldGenerationSizeMb: this.maxOldGenerationSizeMb } };
+        if (workerFile.endsWith(".ts")) {
+          // Dev .ts worker imports @/ aliases (e.g. @/shared/*) that plain Node
+          // cannot resolve without tsx/esm's tsconfig path loader.
+          const hasTsx = process.execArgv.some((arg) => arg.includes("tsx"));
+          if (!hasTsx) {
+            options.execArgv = ["--import", "tsx/esm"];
+          }
+        }
+        return Reflect.construct(Worker, [workerFile, options]) as Worker;
       });
   }
 
