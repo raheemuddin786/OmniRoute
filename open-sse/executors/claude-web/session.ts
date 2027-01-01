@@ -745,7 +745,7 @@ function prepareCompletionTurn(
       Array.isArray(input.body.messages) ? input.body.messages : []
     ),
     responseMetadata,
-    commitTranscript: context.messages.map((message) => ({ ...message })),
+    commitTranscript: context.messages.slice(0, userIndex + 1).map((message) => ({ ...message })),
     ...(conversation.sourceCacheKey ? { sourceCacheKey: conversation.sourceCacheKey } : {}),
   };
 }

@@ -586,4 +586,23 @@ describe("Claude Web conversation sessions", () => {
     assert.notEqual(turn3.conversationId, turn1.conversationId);
     assert.ok(turn3.payload.create_conversation_params);
   });
+
+  it("reuses committed conversation when prior turn had a trailing assistant prefill message", () => {
+    const first = prepareClaudeWebTurn(
+      input({
+        messages: [
+          { role: "user", content: "first question" },
+          { role: "assistant", content: "prefill:" },
+        ],
+      })
+    );
+    commitClaudeWebTurn(first, "first answer");
+
+    const followUp = prepareClaudeWebTurn(
+      input(followUpBody("first question", "first answer", "second question"))
+    );
+    assert.equal(followUp.conversationId, first.conversationId);
+    assert.equal(followUp.parentMessageUuid, first.assistantMessageUuid);
+    assert.equal("create_conversation_params" in followUp.payload, false);
+  });
 });
