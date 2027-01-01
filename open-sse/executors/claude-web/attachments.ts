@@ -3,7 +3,7 @@
  *
  * Text-bearing parts are forwarded inline in `attachments`; binary images
  * (base64 `image` / `image_url` blocks, including nested `tool_result.content`)
- * are uploaded via `/wiggle/upload-file` and referenced in `files`.
+ * are uploaded via `/api/{organizationId}/upload` and referenced in `files`.
  */
 
 import { randomUUID } from "crypto";
@@ -163,6 +163,7 @@ export async function uploadClaudeWebImage(params: {
   headers: Record<string, string>;
   timeoutMs: number;
   signal?: AbortSignal;
+  fetchFn?: typeof tlsFetchClaude;
 }): Promise<string> {
   const boundary = `----OmniRouteFormBoundary${randomUUID().replace(/-/g, "")}`;
   const chunks: Buffer[] = [];
@@ -190,12 +191,13 @@ export async function uploadClaudeWebImage(params: {
   chunks.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
 
   const body = Buffer.concat(chunks);
-  const uploadUrl = `https://claude.ai/api/organizations/${params.organizationId}/chat_conversations/${params.conversationId}/wiggle/upload-file`;
+  const uploadUrl = `https://claude.ai/api/${params.organizationId}/upload`;
   const cleanHeaders: Record<string, string> = {};
   for (const [k, v] of Object.entries(params.headers)) {
     if (k.toLowerCase() !== "content-type") cleanHeaders[k] = v;
   }
-  const resp = await tlsFetchClaude(uploadUrl, {
+  const fetchImpl = params.fetchFn ?? tlsFetchClaude;
+  const resp = await fetchImpl(uploadUrl, {
     method: "POST",
     headers: {
       ...cleanHeaders,

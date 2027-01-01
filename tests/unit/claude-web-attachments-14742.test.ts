@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { transformToClaude } from "../../open-sse/executors/claude-web/payload.ts";
+import { uploadClaudeWebImage } from "../../open-sse/executors/claude-web/attachments.ts";
 
 const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
 
@@ -88,5 +89,56 @@ describe("Claude Web attachment forwarding (#14742)", () => {
       "claude-haiku-5-5"
     );
     assert.deepEqual(img.attachments, []);
+  });
+
+  it("uploads binary images to /api/{organizationId}/upload and surfaces 404 errors", async () => {
+    const calls: Array<{ url: string; method?: string }> = [];
+    const fileUuid = await uploadClaudeWebImage({
+      organizationId: "org-123",
+      conversationId: "conv-456",
+      image: {
+        data: Buffer.from("png-bytes"),
+        mediaType: "image/png",
+        fileName: "test.png",
+      },
+      cookieHeader: "sessionKey=abc",
+      headers: { "Content-Type": "application/json", "User-Agent": "test" },
+      timeoutMs: 5000,
+      fetchFn: async (url, init) => {
+        calls.push({ url, method: init?.method });
+        return {
+          status: 200,
+          headers: {},
+          text: JSON.stringify({ file_uuid: "file-uuid-789" }),
+        };
+      },
+    });
+
+    assert.equal(fileUuid, "file-uuid-789");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://claude.ai/api/org-123/upload");
+    assert.equal(calls[0].method, "POST");
+
+    await assert.rejects(
+      () =>
+        uploadClaudeWebImage({
+          organizationId: "org-123",
+          conversationId: "conv-456",
+          image: {
+            data: Buffer.from("png-bytes"),
+            mediaType: "image/png",
+            fileName: "test.png",
+          },
+          cookieHeader: "sessionKey=abc",
+          headers: {},
+          timeoutMs: 5000,
+          fetchFn: async () => ({
+            status: 404,
+            headers: {},
+            text: "Not Found",
+          }),
+        }),
+      /Claude Web image upload failed \(404\)/
+    );
   });
 });
