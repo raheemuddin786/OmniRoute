@@ -461,7 +461,9 @@ function buildRecoveryPrompt(messages: ReadonlyArray<NormalizedMessage>): string
       .map((i) => messages[i]);
     const droppedCount = messages.length - recentMessages.length;
     if (droppedCount > 0) {
-      console.debug(`[claude-web] buildRecoveryPrompt dropped ${droppedCount} older messages`);
+      console.warn(
+        `[claude-web] buildRecoveryPrompt dropped ${droppedCount} older messages (before=${messages.length}, after=${recentMessages.length}, preservedFirstSystem=${firstSystemIndex >= 0}, preservedFirstUser=${firstUserIndex >= 0})`
+      );
     }
   } else {
     recentMessages = messages;

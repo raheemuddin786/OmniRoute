@@ -85,10 +85,10 @@ describe("claude-web thread rotation and recovery prompt", () => {
   it("preserves system instruction and first user message in recovery prompt when truncated and logs drop count", () => {
     process.env.OMNIROUTE_CLAUDE_WEB_MAX_RECOVERY_MESSAGES = "4";
 
-    const debugCalls: string[] = [];
-    const origDebug = console.debug;
-    console.debug = (...args: unknown[]) => {
-      debugCalls.push(args.map(String).join(" "));
+    const warnCalls: string[] = [];
+    const origWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnCalls.push(args.map(String).join(" "));
     };
 
     try {
@@ -111,9 +111,16 @@ describe("claude-web thread rotation and recovery prompt", () => {
       assert.ok(prompt.includes("LATEST_USER_KEEP"));
       assert.ok(!prompt.includes("OLD_ASSISTANT_DROP_1"));
       assert.ok(!prompt.includes("OLD_USER_DROP_2"));
-      assert.ok(debugCalls.some((msg) => msg.includes("dropped 2 older messages")));
+      assert.ok(
+        warnCalls.some(
+          (msg) =>
+            msg.includes("dropped 2 older messages") &&
+            msg.includes("before=6") &&
+            msg.includes("after=4")
+        )
+      );
     } finally {
-      console.debug = origDebug;
+      console.warn = origWarn;
     }
   });
 
