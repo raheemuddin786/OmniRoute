@@ -13,6 +13,10 @@ import { createStreamContentWatcher, type StreamContentWatcher } from "./streamR
 import { createClaudeOpenBlockTracker } from "./streamClaudeOpenBlocks.ts";
 import { hasOpenReasoning } from "./emptyTurnRetry.ts";
 import { createStallWatchdog } from "./streamStallWatchdog.ts";
+import {
+  createStreamRepetitionDetector,
+  StreamRepetitionError,
+} from "./streamRepetitionDetector.ts";
 import { LATE_STREAM_VERDICT } from "./streamFailureFinalization.ts";
 import {
   buildSyntheticResponsesFailureId,
@@ -1198,6 +1202,8 @@ export function pipeWithDisconnect(
     }
   };
   const armStall = stallWatchdog.arm;
+  const repetitionDetector = createStreamRepetitionDetector();
+  const repetitionDecoder = new TextDecoder();
   const armActive = () => {
     if (!activeEnabled) return;
     clearActive();
@@ -1405,10 +1411,12 @@ export function pipeWithDisconnect(
     },
     transform(chunk, controller) {
       armStall();
+      let decodedForRepetition: string | null = null;
       if (contentStallTimeoutMs > 0 && !upstreamContentWatcher.sawContent()) {
         // Second pass over the already-decoded text, not a second decode:
         // the watcher below keeps only booleans, so counting needs its own scan.
         const decoded = upstreamContentDecoder.decode(chunk, { stream: true });
+        decodedForRepetition = decoded;
         stallBytes += chunk.byteLength;
         noteStallText(decoded);
         const reasoningBefore = upstreamContentWatcher.reasoningProgress();
@@ -1423,6 +1431,28 @@ export function pipeWithDisconnect(
           clearContentStall();
           armContentStall();
         }
+      }
+      const repText = decodedForRepetition ?? repetitionDecoder.decode(chunk, { stream: true });
+      const repeatedPhrase = repetitionDetector.note(repText);
+      if (repeatedPhrase) {
+        const repError = new StreamRepetitionError(repeatedPhrase);
+        clearWatchdogs();
+        try {
+          streamController.handleError?.(repError);
+        } catch (e) {
+          console.debug("[STREAM-HANDLER] repetition detector handleError failed:", e);
+        }
+        try {
+          controller.error(repError);
+        } catch (e) {
+          console.debug("[STREAM-HANDLER] repetition detector controller.error failed:", e);
+        }
+        try {
+          streamController.abort?.();
+        } catch (e) {
+          console.debug("[STREAM-HANDLER] repetition detector abort failed:", e);
+        }
+        return;
       }
       controller.enqueue(chunk);
     },
