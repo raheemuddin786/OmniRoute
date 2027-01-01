@@ -555,10 +555,8 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
       runtime.mode === "reroute" ||
       (!bareIdUnknownVision &&
         (rerouteTextOnly ||
-          ((comboVisionBridgeDecision === "not-combo" ||
-            comboVisionBridgeDecision === "no-vision" ||
-            isAuto) &&
-            !forceVisionBridge)));
+          comboVisionBridgeDecision === "no-vision" ||
+          ((comboVisionBridgeDecision === "not-combo" || isAuto) && !forceVisionBridge)));
     // Forced modes short-circuit BEFORE the auto heuristic (#6640/#7204 untouched):
     // - "describe" skips the whole reroute block → straight to the describe path.
     // - "reroute" skips only the keep-credentialed-model guard; the reroute-target
