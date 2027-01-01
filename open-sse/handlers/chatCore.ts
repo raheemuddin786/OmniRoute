@@ -2530,7 +2530,10 @@ async function handleChatCoreInner({
           },
         });
       } else {
-        log?.debug?.("CONTEXT", `Compression not applied: context already fits within target`);
+        log?.debug?.(
+          "CONTEXT",
+          `Compression not applied: compression did not reduce context below target`
+        );
       }
     }
   } else {
