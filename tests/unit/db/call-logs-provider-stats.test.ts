@@ -117,3 +117,42 @@ test("migration 175 creates provider GROUP BY indexes used by search stats", () 
   );
   assert.ok(!plan.includes("SCAN TABLE"), `must not table-scan, got: ${plan}`);
 });
+
+test("getFallbackStats strips provider prefix from both requested_model and model before comparing", () => {
+  core.getDbInstance();
+  const db = core.getDbInstance();
+  const insert = db.prepare(
+    `INSERT INTO call_logs (id, timestamp, status, requested_model, model, combo_name)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  // r1: both columns carry the same provider prefix -> not a fallback.
+  // r2: requested_model carries a prefix, model does not (same model id) -> not a fallback.
+  // r3: requested_model `kilocode/kilo-auto/free` vs model `free` -> real fallback.
+  // r4: requested_model `openai/gpt-4` vs model `gpt-4o` -> real fallback.
+  const rows = [
+    [
+      "r1",
+      "2026-01-01T00:00:00.000Z",
+      200,
+      "lc-aieng/BAAI/bge-small-en-v1.5",
+      "lc-aieng/BAAI/bge-small-en-v1.5",
+      "",
+    ],
+    [
+      "r2",
+      "2026-01-01T00:00:00.000Z",
+      200,
+      "claude-web/claude-sonnet-5-5",
+      "claude-sonnet-5-5",
+      "",
+    ],
+    ["r3", "2026-01-01T00:00:00.000Z", 200, "kilocode/kilo-auto/free", "free", ""],
+    ["r4", "2026-01-01T00:00:00.000Z", 200, "openai/gpt-4", "gpt-4o", ""],
+  ];
+  for (const r of rows) insert.run(r[0], r[1], r[2], r[3], r[4], r[5]);
+  const row = stats.getFallbackStats("", {});
+  assert.equal(row.total, 4);
+  assert.equal(row.with_requested, 4);
+  assert.equal(row.fallback_eligible, 4);
+  assert.equal(row.fallbacks, 2);
+});
