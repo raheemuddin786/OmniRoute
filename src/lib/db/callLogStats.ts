@@ -11,6 +11,15 @@ import { foldUsageRowsByFamily } from "@/lib/providerFamilyAgg";
 import { isFeatureFlagEnabled } from "@/shared/utils/featureFlags";
 
 /**
+ * SQL fragment for a model identifier column: strip the first `provider/`
+ * path segment when present, so `provider/model/id` and `model/id` compare
+ * equal. Used to compare `requested_model` with `model` on the same terms.
+ */
+function stripFirstPathSegment(columnExpr: string): string {
+  return `CASE WHEN instr(${columnExpr}, '/') > 0 THEN substr(${columnExpr}, instr(${columnExpr}, '/') + 1) ELSE ${columnExpr} END`;
+}
+
+/**
  * Aggregation queries over `call_logs` extracted from route handlers.
  *
  * Hard Rule #5: routes must not embed raw SQL — these queries live here so the
@@ -318,7 +327,7 @@ export function getFallbackStats(
            AND requested_model != ''
            AND model IS NOT NULL
            AND model != ''
-           AND LOWER(CASE WHEN instr(requested_model, '/') > 0 THEN substr(requested_model, instr(requested_model, '/') + 1) ELSE requested_model END) != LOWER(model)
+           AND LOWER(${stripFirstPathSegment("requested_model")}) != LOWER(${stripFirstPathSegment("model")})
           THEN 1 ELSE 0 END
         ), 0) as fallbacks
       FROM call_logs
