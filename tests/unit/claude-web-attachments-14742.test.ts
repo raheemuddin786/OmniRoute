@@ -116,7 +116,10 @@ describe("Claude Web attachment forwarding (#14742)", () => {
 
     assert.equal(fileUuid, "file-uuid-789");
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, "https://claude.ai/api/org-123/upload");
+    assert.equal(
+      calls[0].url,
+      "https://claude.ai/api/organizations/org-123/chat_conversations/conv-456/wiggle/upload-file"
+    );
     assert.equal(calls[0].method, "POST");
 
     await assert.rejects(

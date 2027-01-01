@@ -191,7 +191,7 @@ export async function uploadClaudeWebImage(params: {
   chunks.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
 
   const body = Buffer.concat(chunks);
-  const uploadUrl = `https://claude.ai/api/${params.organizationId}/upload`;
+  const uploadUrl = `https://claude.ai/api/organizations/${params.organizationId}/chat_conversations/${params.conversationId}/wiggle/upload-file`;
   const cleanHeaders: Record<string, string> = {};
   for (const [k, v] of Object.entries(params.headers)) {
     if (k.toLowerCase() !== "content-type") cleanHeaders[k] = v;
