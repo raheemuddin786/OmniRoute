@@ -145,12 +145,14 @@ function isInteractiveToolTurn(messages: RawChatMessage[], endpointPath?: string
   });
 }
 
-function splitIntoSubtasks(prompt: string): string[] {
-  // Check for numbered list items (e.g. "1. Do A\n2. Do B")
+const MAX_SUBTASKS = 8;
+
+export function splitIntoSubtasks(prompt: string): string[] {
+  // Check for top-level numbered list items (e.g. "1. Do A\n2. Do B") with no leading whitespace
   const numberedLines = prompt
     .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => /^\d+[.)]\s+\S/.test(line));
+    .filter((line) => /^\d+[.)]\s+\S/.test(line))
+    .slice(0, MAX_SUBTASKS);
 
   if (numberedLines.length >= 2) {
     return numberedLines.map((line) => line.replace(/^\d+[.)]\s+/, "").trim());
