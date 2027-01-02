@@ -85,7 +85,7 @@ test("H2 repro (real resolver): combo pre-call without injected resolver keeps i
         visionBridgeModel: "openai/gpt-4o",
       }),
       hasUsableCredentials: async () => true,
-      callVision: async () => "A screenshot of a terminal.",
+      callVisionModel: async () => "A screenshot of a terminal.",
     },
   });
 

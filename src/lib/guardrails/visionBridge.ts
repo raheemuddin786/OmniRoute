@@ -896,7 +896,7 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
       visionBridgeTimeout: runtime.timeoutMs,
       visionBridgeMaxImages: runtime.maxImages,
     });
-    const callVision = this.deps.callVision ?? defaultCallVisionModel;
+    const callVision = this.deps.callVisionModel ?? defaultCallVisionModel;
     const maxImages = Math.min(
       images.length,
       config.maxImages > 0 ? config.maxImages : images.length
