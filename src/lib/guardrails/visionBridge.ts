@@ -379,8 +379,9 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
               : "skip"
             : await getComboVisionBridgeDecision(model);
 
-      // #18008: "skip" = every step proven vision-capable. "process" (mixed, no forced
-      // bridge) also keeps raw images — combo dispatch filters text-only targets.
+      // Combos must not describe/strip images at request entry: keep original image
+      // blocks and apply the describe step per target just before dispatch when
+      // the chosen target has no native vision.
       const usesRealComboResolver =
         !this.deps.resolveComboVisionDecision && !this.deps.checkModelHasComboMapping;
       if (
@@ -852,4 +853,84 @@ export class VisionBridgeGuardrail extends BaseGuardrail {
       },
     };
   }
+
+  /**
+   * Per-target vision bridge for combo dispatch: runs just before a target
+   * is dispatched, and only describes/strips images when the chosen target has
+   * no native vision (`supportsVision === false`).
+   */
+  async processComboTarget(
+    body: Record<string, unknown>,
+    targetModel: string,
+    _context?: { log?: GuardrailContext["log"] }
+  ): Promise<Record<string, unknown>> {
+    const messages = Array.isArray(body?.messages)
+      ? body.messages
+      : Array.isArray(body?.input)
+        ? body.input
+        : null;
+    if (!messages) {
+      return body;
+    }
+    const images = extractImageParts(messages);
+    if (images.length === 0) {
+      return body;
+    }
+
+    const capabilities = getResolvedModelCapabilities(targetModel);
+    if (capabilities?.supportsVision === true) {
+      return body;
+    }
+
+    const getSettingsFn = this.deps.getSettings ?? defaultGetSettings;
+    const settings = await getSettingsFn();
+    const runtime = resolveVisionBridgeRuntimeSettings(settings);
+    if (!runtime.enabled && this.deps.enabled !== true) {
+      return body;
+    }
+
+    const config = getVisionBridgeConfig({
+      visionBridgeEnabled: runtime.enabled,
+      visionBridgeModel: runtime.model,
+      visionBridgePrompt: runtime.prompt,
+      visionBridgeTimeout: runtime.timeoutMs,
+      visionBridgeMaxImages: runtime.maxImages,
+    });
+    const callVision = this.deps.callVision ?? defaultCallVisionModel;
+    const maxImages = Math.min(
+      images.length,
+      config.maxImages > 0 ? config.maxImages : images.length
+    );
+    const descriptions: (string | null)[] = [];
+
+    for (let i = 0; i < maxImages; i++) {
+      const img = images[i];
+      try {
+        const description = await callVision(img.imageUrl, config);
+        descriptions.push(description);
+      } catch {
+        descriptions.push(null);
+      }
+    }
+
+    if (descriptions.every((d) => d === null)) {
+      return body;
+    }
+
+    return replaceImageParts(
+      body as Parameters<typeof replaceImageParts>[0],
+      descriptions
+    ) as Record<string, unknown>;
+  }
+}
+
+const defaultComboVisionBridge = new VisionBridgeGuardrail();
+
+export async function applyVisionBridgeForComboTarget(
+  body: Record<string, unknown>,
+  targetModel: string,
+  options?: { guardrail?: VisionBridgeGuardrail; log?: GuardrailContext["log"] }
+): Promise<Record<string, unknown>> {
+  const guardrail = options?.guardrail ?? defaultComboVisionBridge;
+  return guardrail.processComboTarget(body, targetModel, { log: options?.log });
 }

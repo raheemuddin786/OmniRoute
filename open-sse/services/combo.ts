@@ -50,6 +50,7 @@ import { rejectRetiredAutoComboCandidates } from "./modelLifecycle.ts";
 import { createComboContext } from "./combo/context.ts";
 import { phaseComboSetup } from "./combo/comboSetup.ts";
 import { withComboServiceTier } from "./combo/comboServiceTier.ts";
+import { applyVisionBridgeForComboTarget } from "../../src/lib/guardrails/visionBridge.ts";
 
 import { projectAccountTier, type ProviderCandidate } from "./autoCombo/scoring.ts";
 
@@ -908,7 +909,15 @@ async function handleComboChatInner({
   hasScheduleExclusions = false,
 }: HandleComboChatOptions): Promise<Response> {
   hiddenModelsByProvider ??= await getHiddenChatModels();
-  const handleSingleModel = withComboServiceTier(dispatchSingleModel, combo);
+  const visionHandledSingleModel: HandleSingleModel = async (targetBody, modelStr, ...rest) => {
+    const processedBody = await applyVisionBridgeForComboTarget(
+      targetBody as Record<string, unknown>,
+      modelStr,
+      { log }
+    );
+    return dispatchSingleModel(processedBody, modelStr, ...rest);
+  };
+  const handleSingleModel = withComboServiceTier(visionHandledSingleModel, combo);
   const comboCtx = createComboContext({ body, combo, settings, relayOptions, log });
   const {
     strategy,

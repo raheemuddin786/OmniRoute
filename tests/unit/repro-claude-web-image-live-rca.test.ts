@@ -64,7 +64,7 @@ test("H3 check: image nested inside tool_result.content in last user turn IS ext
   assert.equal(images[0].mediaType, "image/png");
 });
 
-test("H2 repro: vision-bridge pre-call on bare combo smart-orchestrate strips image blocks before claude-web", async () => {
+test("H2 repro: combo pre-call keeps image blocks, then per-target step preserves binary image for claude-web and describes for non-vision target", async () => {
   const guardrail = new VisionBridgeGuardrail({
     enabled: true,
     getSettings: async () => ({
@@ -72,8 +72,8 @@ test("H2 repro: vision-bridge pre-call on bare combo smart-orchestrate strips im
       visionBridgeMode: "describe",
       visionBridgeModel: "openai/gpt-4o",
     }),
-    resolveComboVisionDecision: async () => "not-combo",
-    checkModelHasComboMapping: async () => false,
+    resolveComboVisionDecision: async () => "skip",
+    checkModelHasComboMapping: async () => true,
     hasUsableCredentials: async () => true,
     callVision: async () => "A screenshot of a terminal.",
   });
@@ -94,7 +94,7 @@ test("H2 repro: vision-bridge pre-call on bare combo smart-orchestrate strips im
     ],
   };
 
-  const result = await guardrail.preCall(body, {
+  const preCallResult = await guardrail.preCall(body, {
     model: "smart-orchestrate",
     endpoint: "/v1/messages",
     method: "POST",
@@ -102,15 +102,38 @@ test("H2 repro: vision-bridge pre-call on bare combo smart-orchestrate strips im
     stream: false,
   });
 
-  assert.equal(result.block, false);
-  const modifiedMessages =
-    (result.modifiedPayload as { messages: unknown[] })?.messages ?? body.messages;
-  const imagesAfterBridge = extractClaudeWebBinaryImages(modifiedMessages);
+  assert.equal(preCallResult.block, false);
+  const payloadAfterPreCall = (preCallResult.modifiedPayload as Record<string, unknown>) ?? body;
 
-  // Current behavior: vision-bridge replaces the image block with text, so claude-web gets 0 images.
+  // 1. Pre-call for a combo must keep the original image blocks
+  const imagesAfterPreCall = extractClaudeWebBinaryImages(
+    payloadAfterPreCall.messages as unknown[]
+  );
   assert.equal(
-    imagesAfterBridge.length,
+    imagesAfterPreCall.length,
     1,
-    `Expected 1 image for claude-web after vision-bridge, got ${imagesAfterBridge.length} (H2 confirmed: vision-bridge stripped image blocks)`
+    `Expected 1 image after combo pre-call, got ${imagesAfterPreCall.length}`
+  );
+
+  // 2. Per-target step for a vision-capable target (claude-web) keeps the binary image with mediaType
+  const claudeWebBody = await guardrail.processComboTarget(
+    payloadAfterPreCall,
+    "claude-web/claude-sonnet-4-6"
+  );
+  const claudeWebImages = extractClaudeWebBinaryImages(claudeWebBody.messages as unknown[]);
+  assert.equal(claudeWebImages.length, 1);
+  assert.equal(claudeWebImages[0].mediaType, "image/png");
+
+  // 3. Per-target step for a non-vision target replaces image with text description and no image block
+  const nonVisionBody = await guardrail.processComboTarget(
+    payloadAfterPreCall,
+    "deepseek/deepseek-chat"
+  );
+  const nonVisionImages = extractClaudeWebBinaryImages(nonVisionBody.messages as unknown[]);
+  assert.equal(nonVisionImages.length, 0);
+  const nonVisionText = JSON.stringify(nonVisionBody.messages);
+  assert.ok(
+    nonVisionText.includes("A screenshot of a terminal."),
+    "Expected non-vision target to receive text description"
   );
 });

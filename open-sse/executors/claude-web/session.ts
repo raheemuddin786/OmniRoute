@@ -7,7 +7,7 @@ import type { ProviderCredentials } from "../base.ts";
 import {
   extractClaudeWebAttachments,
   extractClaudeWebBinaryImages,
-  findLastUserMessageIndex,
+  hashClaudeWebImage,
   type ClaudeWebBinaryImage,
 } from "./attachments.ts";
 import {
@@ -33,6 +33,7 @@ type CachedClaudeWebConversation = {
   conversationId: string;
   parentMessageUuid: string;
   toolsHash?: string;
+  uploadedImageHashes?: string[];
   expiresAt: number;
 };
 
@@ -110,6 +111,7 @@ export interface PreparedClaudeWebTurn {
   toolsOmitted?: boolean;
   /** @internal Stable hash of the normalized tool list for this turn. */
   toolsHash?: string;
+  uploadedImageHashes?: string[];
 }
 
 function now(): number {
@@ -469,18 +471,13 @@ export function buildRecoveryPrompt(messages: ReadonlyArray<NormalizedMessage>):
   } else {
     recentMessages = messages;
   }
-  const lastUserIndex = findLastUserMessageIndex(recentMessages);
-  const blocks = recentMessages.map(({ role, content }, index) => {
-    const normalizedContent =
-      index !== lastUserIndex
-        ? content.replace(/\[image attached(?:: [^\]]+)?\]/g, "[earlier image, not available]")
-        : content;
+  const blocks = recentMessages.map(({ role, content }) => {
     // Truncate individual message content to prevent oversized prompts
     const truncatedContent =
-      normalizedContent.length > maxMessageChars
-        ? normalizedContent.slice(0, maxMessageChars) +
-          `... [truncated ${normalizedContent.length - maxMessageChars} chars]`
-        : normalizedContent;
+      content.length > maxMessageChars
+        ? content.slice(0, maxMessageChars) +
+          `... [truncated ${content.length - maxMessageChars} chars]`
+        : content;
     return `<message role="${escapeXml(role)}">\n${escapeXml(truncatedContent)}\n</message>`;
   });
   return `${RECOVERY_PROMPT_HEADER}\n\n${blocks.join("\n\n")}`;
@@ -607,6 +604,7 @@ interface CompletionConversationState {
   parentMessageUuid?: string;
   isNewConversation: boolean;
   sourceCacheKey?: string;
+  uploadedImageHashes?: string[];
 }
 
 function resolveCompletionConversation(
@@ -648,7 +646,13 @@ function resolveCompletionConversation(
     parentMessageUuid,
     isNewConversation: !parentMessageUuid,
     ...(cached && cacheMatchesExplicitConversation
-      ? { sourceCacheKey: lookupKey, cachedToolsHash: cached.toolsHash }
+      ? {
+          sourceCacheKey: lookupKey,
+          cachedToolsHash: cached.toolsHash,
+          ...(!shouldRotateThread && cached.uploadedImageHashes
+            ? { uploadedImageHashes: cached.uploadedImageHashes }
+            : {}),
+        }
       : {}),
   };
 }
@@ -755,9 +759,23 @@ function prepareCompletionTurn(
     payload: transformToClaude(payloadBody, input.model, turnFields),
     toolsOmitted: omitTools,
     ...(currentToolsHash ? { toolsHash: currentToolsHash } : {}),
-    binaryImages: extractClaudeWebBinaryImages(
-      Array.isArray(input.body.messages) ? input.body.messages : []
-    ),
+    binaryImages: (() => {
+      const priorHashes = conversation.isNewConversation
+        ? undefined
+        : new Set(conversation.uploadedImageHashes ?? []);
+      return extractClaudeWebBinaryImages(
+        Array.isArray(input.body.messages) ? input.body.messages : [],
+        priorHashes
+      );
+    })(),
+    uploadedImageHashes: (() => {
+      const prior = conversation.isNewConversation ? [] : (conversation.uploadedImageHashes ?? []);
+      const current = extractClaudeWebBinaryImages(
+        Array.isArray(input.body.messages) ? input.body.messages : [],
+        conversation.isNewConversation ? undefined : new Set(prior)
+      ).map(hashClaudeWebImage);
+      return Array.from(new Set([...prior, ...current]));
+    })(),
     responseMetadata,
     commitTranscript: context.messages.slice(0, userIndex + 1).map((message) => ({ ...message })),
     ...(conversation.sourceCacheKey ? { sourceCacheKey: conversation.sourceCacheKey } : {}),
@@ -802,6 +820,7 @@ export function commitClaudeWebTurn(
     conversationId: turn.conversationId,
     parentMessageUuid: turn.assistantMessageUuid,
     ...(turn.toolsHash ? { toolsHash: turn.toolsHash } : {}),
+    ...(turn.uploadedImageHashes ? { uploadedImageHashes: turn.uploadedImageHashes } : {}),
   });
 }
 

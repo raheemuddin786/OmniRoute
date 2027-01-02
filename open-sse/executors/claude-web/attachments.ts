@@ -6,7 +6,7 @@
  * are uploaded via `/api/{organizationId}/upload` and referenced in `files`.
  */
 
-import { randomUUID } from "crypto";
+import { randomUUID, createHash } from "crypto";
 import { tlsFetchClaude } from "../../services/claudeTlsClient.ts";
 
 export interface ClaudeWebAttachment {
@@ -160,15 +160,32 @@ export function findLastUserMessageIndex(messages: unknown[]): number {
   return -1;
 }
 
-/** Collect binary images from the latest user message (including nested tool_result.content). */
-export function extractClaudeWebBinaryImages(messages: unknown[]): ClaudeWebBinaryImage[] {
-  const lastUserIndex = findLastUserMessageIndex(messages);
-  if (lastUserIndex < 0) return [];
-  const lastUser = messages[lastUserIndex];
-  if (!isRecord(lastUser) || !Array.isArray(lastUser.content)) return [];
+/** Compute a stable SHA-256 content hash for a binary image. */
+export function hashClaudeWebImage(image: ClaudeWebBinaryImage): string {
+  return createHash("sha256").update(image.data).digest("hex");
+}
+
+/**
+ * Collect binary images from all user messages (including nested tool_result.content),
+ * deduplicating by content hash against images already uploaded in this conversation.
+ */
+export function extractClaudeWebBinaryImages(
+  messages: unknown[],
+  uploadedHashes?: ReadonlySet<string>
+): ClaudeWebBinaryImage[] {
+  if (!Array.isArray(messages)) return [];
+  const seen = new Set<string>(uploadedHashes);
   const images: ClaudeWebBinaryImage[] = [];
-  for (const part of lastUser.content) {
-    images.push(...extractImageFromBlock(part, images.length));
+  for (const msg of messages) {
+    if (!isRecord(msg) || msg.role !== "user" || !Array.isArray(msg.content)) continue;
+    for (const part of msg.content) {
+      for (const img of extractImageFromBlock(part, images.length)) {
+        const hash = hashClaudeWebImage(img);
+        if (seen.has(hash)) continue;
+        seen.add(hash);
+        images.push(img);
+      }
+    }
   }
   return images;
 }

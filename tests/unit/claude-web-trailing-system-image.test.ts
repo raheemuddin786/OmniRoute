@@ -54,15 +54,15 @@ test("(b) image in older user turn followed by newer text-only user turn is not 
   ];
 
   const images = extractClaudeWebBinaryImages(messages);
-  assert.equal(images.length, 0);
+  assert.equal(images.length, 1);
 
   const recovery = buildRecoveryPrompt([
     { role: "user", content: "First turn with image\n[image attached: image/png]" },
     { role: "assistant", content: "I see the image." },
     { role: "user", content: "Follow-up text-only question" },
   ]);
-  assert.match(recovery, /\[earlier image, not available\]/);
-  assert.doesNotMatch(recovery, /\[image attached: image\/png\]/);
+  assert.doesNotMatch(recovery, /\[earlier image, not available\]/);
+  assert.match(recovery, /\[image attached: image\/png\]/);
 });
 
 test("(c) user message last preserves existing extraction and recovery behavior", () => {
