@@ -121,8 +121,13 @@ function extractImageFromBlock(part: unknown, index: number): ClaudeWebBinaryIma
       ];
     }
   }
-  if (part.type === "image_url" && isRecord(part.image_url)) {
-    const url = part.image_url.url;
+  if (part.type === "image_url" || part.type === "input_image") {
+    const url =
+      typeof part.image_url === "string"
+        ? part.image_url
+        : isRecord(part.image_url)
+          ? part.image_url.url
+          : undefined;
     if (typeof url === "string") {
       const match = DATA_URL_RE.exec(url);
       if (match && match[1].toLowerCase().startsWith("image/") && /;base64/i.test(match[2])) {
