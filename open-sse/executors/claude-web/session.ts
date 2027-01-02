@@ -7,6 +7,7 @@ import type { ProviderCredentials } from "../base.ts";
 import {
   extractClaudeWebAttachments,
   extractClaudeWebBinaryImages,
+  findLastUserMessageIndex,
   type ClaudeWebBinaryImage,
 } from "./attachments.ts";
 import {
@@ -439,7 +440,7 @@ function resolveMaxThreadMessagesBeforeRotate(): number {
   return parsePositiveIntEnv(process.env.OMNIROUTE_CLAUDE_WEB_MAX_THREAD_MESSAGES, 20, 2);
 }
 
-function buildRecoveryPrompt(messages: ReadonlyArray<NormalizedMessage>): string {
+export function buildRecoveryPrompt(messages: ReadonlyArray<NormalizedMessage>): string {
   const maxMessages = resolveMaxRecoveryMessages();
   const maxMessageChars = resolveMaxRecoveryMessageChars();
   let recentMessages: ReadonlyArray<NormalizedMessage>;
@@ -468,9 +469,10 @@ function buildRecoveryPrompt(messages: ReadonlyArray<NormalizedMessage>): string
   } else {
     recentMessages = messages;
   }
+  const lastUserIndex = findLastUserMessageIndex(recentMessages);
   const blocks = recentMessages.map(({ role, content }, index) => {
     const normalizedContent =
-      index < recentMessages.length - 1
+      index !== lastUserIndex
         ? content.replace(/\[image attached(?:: [^\]]+)?\]/g, "[earlier image, not available]")
         : content;
     // Truncate individual message content to prevent oversized prompts

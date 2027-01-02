@@ -143,13 +143,26 @@ function extractImageFromBlock(part: unknown, index: number): ClaudeWebBinaryIma
   return [];
 }
 
-/** Collect binary images from the latest message (including nested tool_result.content). */
+/** Return the index of the last message with role "user", or -1 if none exists. */
+export function findLastUserMessageIndex(messages: unknown[]): number {
+  if (!Array.isArray(messages)) return -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (isRecord(msg) && msg.role === "user") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** Collect binary images from the latest user message (including nested tool_result.content). */
 export function extractClaudeWebBinaryImages(messages: unknown[]): ClaudeWebBinaryImage[] {
-  if (!Array.isArray(messages) || messages.length === 0) return [];
-  const last = messages[messages.length - 1];
-  if (!isRecord(last) || !Array.isArray(last.content)) return [];
+  const lastUserIndex = findLastUserMessageIndex(messages);
+  if (lastUserIndex < 0) return [];
+  const lastUser = messages[lastUserIndex];
+  if (!isRecord(lastUser) || !Array.isArray(lastUser.content)) return [];
   const images: ClaudeWebBinaryImage[] = [];
-  for (const part of last.content) {
+  for (const part of lastUser.content) {
     images.push(...extractImageFromBlock(part, images.length));
   }
   return images;
