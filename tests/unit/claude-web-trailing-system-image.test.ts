@@ -30,10 +30,10 @@ test("(a) user turn followed by trailing system message extracts images and keep
   assert.equal(images[0].mediaType, "image/png");
 
   const recovery = buildRecoveryPrompt([
-    { role: "user", content: "Describe this image\n[image attached: image/png]" },
-    { role: "system", content: "Trailing system instruction" },
+    { role: "user", content: "Describe this\n[image attached: a.png]" },
+    { role: "system", content: "Trailing instruction" },
   ]);
-  assert.match(recovery, /\[image attached: image\/png\]/);
+  assert.match(recovery, /\[image attached: a\.png\]/);
   assert.doesNotMatch(recovery, /\[earlier image, not available\]/);
 });
 
