@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { extractClaudeWebBinaryImages } from "../../open-sse/executors/claude-web/attachments.ts";
+import { claude_webProvider } from "../../open-sse/config/providers/registry/claude/web/index.ts";
+import * as combosDb from "../../src/lib/db/combos.ts";
 import { VisionBridgeGuardrail } from "../../src/lib/guardrails/visionBridge.ts";
 
 // 1x1 transparent PNG base64
@@ -30,8 +32,6 @@ test("H1 repro: image in earlier user turn is missed when last user turn has onl
   ];
 
   const images = extractClaudeWebBinaryImages(messages);
-  // Current behavior: returns 0 because only lastUserIndex (2) is inspected.
-  // Expected for live claude-web session: should still find the earlier image or fail reproduction.
   assert.equal(
     images.length,
     1,
@@ -64,7 +64,18 @@ test("H3 check: image nested inside tool_result.content in last user turn IS ext
   assert.equal(images[0].mediaType, "image/png");
 });
 
-test("H2 repro: combo pre-call keeps image blocks, then per-target step preserves binary image for claude-web and describes for non-vision target", async () => {
+test("H2 repro (real resolver): combo pre-call without injected resolver keeps image blocks, then per-target step preserves binary image for claude-web models and describes for non-vision target", async () => {
+  const comboName = `smart-orchestrate-${Date.now()}`;
+  await combosDb.createCombo({
+    name: comboName,
+    models: [
+      { provider: "claude-web", model: "claude-sonnet-5" },
+      { provider: "deepseek", model: "deepseek-chat" },
+    ],
+  });
+
+  // NO injected resolveComboVisionDecision or checkModelHasComboMapping:
+  // exercises the real usesRealComboResolver + getComboVisionBridgeDecision path.
   const guardrail = new VisionBridgeGuardrail({
     enabled: true,
     getSettings: async () => ({
@@ -72,14 +83,12 @@ test("H2 repro: combo pre-call keeps image blocks, then per-target step preserve
       visionBridgeMode: "describe",
       visionBridgeModel: "openai/gpt-4o",
     }),
-    resolveComboVisionDecision: async () => "skip",
-    checkModelHasComboMapping: async () => true,
     hasUsableCredentials: async () => true,
     callVision: async () => "A screenshot of a terminal.",
   });
 
   const body = {
-    model: "smart-orchestrate",
+    model: comboName,
     messages: [
       {
         role: "user",
@@ -95,7 +104,7 @@ test("H2 repro: combo pre-call keeps image blocks, then per-target step preserve
   };
 
   const preCallResult = await guardrail.preCall(body, {
-    model: "smart-orchestrate",
+    model: comboName,
     endpoint: "/v1/messages",
     method: "POST",
     headers: new Headers(),
@@ -115,14 +124,20 @@ test("H2 repro: combo pre-call keeps image blocks, then per-target step preserve
     `Expected 1 image after combo pre-call, got ${imagesAfterPreCall.length}`
   );
 
-  // 2. Per-target step for a vision-capable target (claude-web) keeps the binary image with mediaType
-  const claudeWebBody = await guardrail.processComboTarget(
-    payloadAfterPreCall,
-    "claude-web/claude-sonnet-4-6"
-  );
-  const claudeWebImages = extractClaudeWebBinaryImages(claudeWebBody.messages as unknown[]);
-  assert.equal(claudeWebImages.length, 1);
-  assert.equal(claudeWebImages[0].mediaType, "image/png");
+  // 2. Per-target step for every real claude-web model id keeps the binary image with mediaType
+  for (const entry of claude_webProvider.models) {
+    const claudeWebBody = await guardrail.processComboTarget(
+      payloadAfterPreCall,
+      `claude-web/${entry.id}`
+    );
+    const claudeWebImages = extractClaudeWebBinaryImages(claudeWebBody.messages as unknown[]);
+    assert.equal(
+      claudeWebImages.length,
+      1,
+      `Expected claude-web/${entry.id} to keep 1 binary image, got ${claudeWebImages.length}`
+    );
+    assert.equal(claudeWebImages[0].mediaType, "image/png");
+  }
 
   // 3. Per-target step for a non-vision target replaces image with text description and no image block
   const nonVisionBody = await guardrail.processComboTarget(

@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { extractClaudeWebBinaryImages } from "../../open-sse/executors/claude-web/attachments.ts";
+import {
+  extractClaudeWebBinaryImages,
+  hashClaudeWebImage,
+} from "../../open-sse/executors/claude-web/attachments.ts";
 import { buildRecoveryPrompt } from "../../open-sse/executors/claude-web/session.ts";
 
 const ONE_PIXEL_PNG_BASE64 =
@@ -27,6 +30,8 @@ test("(a) user turn followed by trailing system message extracts images and keep
 
   const images = extractClaudeWebBinaryImages(messages);
   assert.equal(images.length, 1);
+  const deduped = extractClaudeWebBinaryImages(messages, new Set([hashClaudeWebImage(images[0])]));
+  assert.equal(deduped.length, 0);
   assert.equal(images[0].mediaType, "image/png");
 
   const recovery = buildRecoveryPrompt([
@@ -55,6 +60,8 @@ test("(b) image in older user turn followed by newer text-only user turn is not 
 
   const images = extractClaudeWebBinaryImages(messages);
   assert.equal(images.length, 1);
+  const deduped = extractClaudeWebBinaryImages(messages, new Set([hashClaudeWebImage(images[0])]));
+  assert.equal(deduped.length, 0);
 
   const recovery = buildRecoveryPrompt([
     { role: "user", content: "First turn with image\n[image attached: image/png]" },
@@ -82,6 +89,8 @@ test("(c) user message last preserves existing extraction and recovery behavior"
 
   const images = extractClaudeWebBinaryImages(messages);
   assert.equal(images.length, 1);
+  const deduped = extractClaudeWebBinaryImages(messages, new Set([hashClaudeWebImage(images[0])]));
+  assert.equal(deduped.length, 0);
 
   const recovery = buildRecoveryPrompt([
     { role: "system", content: "System prompt" },
@@ -126,6 +135,8 @@ test("(d) ~170 messages with trailing system message extracts current-turn image
 
   const images = extractClaudeWebBinaryImages(messages);
   assert.equal(images.length, 1);
+  const deduped = extractClaudeWebBinaryImages(messages, new Set([hashClaudeWebImage(images[0])]));
+  assert.equal(deduped.length, 0);
 
   const recovery = buildRecoveryPrompt(recoveryMessages);
   assert.match(recovery, /\[image attached: image\/png\]/);
