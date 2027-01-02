@@ -78,13 +78,15 @@ test("H2 repro (real resolver): combo pre-call without injected resolver keeps i
   // exercises the real usesRealComboResolver + getComboVisionBridgeDecision path.
   const guardrail = new VisionBridgeGuardrail({
     enabled: true,
-    getSettings: async () => ({
-      visionBridgeEnabled: true,
-      visionBridgeMode: "describe",
-      visionBridgeModel: "openai/gpt-4o",
-    }),
-    hasUsableCredentials: async () => true,
-    callVision: async () => "A screenshot of a terminal.",
+    deps: {
+      getSettings: async () => ({
+        visionBridgeEnabled: true,
+        visionBridgeMode: "describe",
+        visionBridgeModel: "openai/gpt-4o",
+      }),
+      hasUsableCredentials: async () => true,
+      callVision: async () => "A screenshot of a terminal.",
+    },
   });
 
   const body = {
