@@ -119,3 +119,19 @@ test("image only in an earlier user turn is extracted when last user turn has on
   assert.equal(images.length, 1);
   assert.equal(images[0].mediaType, "image/png");
 });
+
+test("two identical images in one turn give binaryImages length 1 and uploadedImageHashes length 1", () => {
+  const imgBlock = {
+    type: "image",
+    source: { type: "base64", media_type: "image/png", data: PNG_BASE64 },
+  };
+  const messages = [
+    {
+      role: "user",
+      content: [{ type: "text", text: "Compare these two" }, imgBlock, imgBlock],
+    },
+  ];
+  const turn = prepareClaudeWebTurn(baseInput(messages, "sess-dup-same-turn"));
+  assert.equal(turn.binaryImages.length, 1);
+  assert.equal(turn.uploadedImageHashes.length, 1);
+});

@@ -744,6 +744,17 @@ function prepareCompletionTurn(
     assistant_message_uuid: context.assistantMessageUuid,
   };
 
+  const priorImageHashes = conversation.isNewConversation
+    ? []
+    : (conversation.uploadedImageHashes ?? []);
+  const binaryImages = extractClaudeWebBinaryImages(
+    Array.isArray(input.body.messages) ? input.body.messages : [],
+    conversation.isNewConversation ? undefined : new Set(priorImageHashes)
+  );
+  const uploadedImageHashes = Array.from(
+    new Set([...priorImageHashes, ...binaryImages.map(hashClaudeWebImage)])
+  );
+
   return {
     operation,
     conversationId: conversation.conversationId,
@@ -759,23 +770,8 @@ function prepareCompletionTurn(
     payload: transformToClaude(payloadBody, input.model, turnFields),
     toolsOmitted: omitTools,
     ...(currentToolsHash ? { toolsHash: currentToolsHash } : {}),
-    binaryImages: (() => {
-      const priorHashes = conversation.isNewConversation
-        ? undefined
-        : new Set(conversation.uploadedImageHashes ?? []);
-      return extractClaudeWebBinaryImages(
-        Array.isArray(input.body.messages) ? input.body.messages : [],
-        priorHashes
-      );
-    })(),
-    uploadedImageHashes: (() => {
-      const prior = conversation.isNewConversation ? [] : (conversation.uploadedImageHashes ?? []);
-      const current = extractClaudeWebBinaryImages(
-        Array.isArray(input.body.messages) ? input.body.messages : [],
-        conversation.isNewConversation ? undefined : new Set(prior)
-      ).map(hashClaudeWebImage);
-      return Array.from(new Set([...prior, ...current]));
-    })(),
+    binaryImages,
+    uploadedImageHashes,
     responseMetadata,
     commitTranscript: context.messages.slice(0, userIndex + 1).map((message) => ({ ...message })),
     ...(conversation.sourceCacheKey ? { sourceCacheKey: conversation.sourceCacheKey } : {}),
